@@ -17,7 +17,6 @@ import com.touchque.resources.LoginRequestOptions;
 import com.touchque.resources.Mobile;
 import com.touchque.resources.Offline;
 import com.touchque.resources.QrPairings;
-import com.touchque.resources.DeviceRisk;
 import com.touchque.resources.SafeGuard;
 import com.touchque.resources.Recovery;
 import com.touchque.resources.Risk;
@@ -55,7 +54,6 @@ public final class TouchqueClient {
     private final Identity identity;
     private final Mobile mobile;
     private final QrPairings qrPairings;
-    private final DeviceRisk deviceRisk;
     private final SafeGuard safeGuard;
 
     /** A client from the environment ({@code TQ_API_KEY}, {@code TQ_API_SECRET}, {@code TQ_API_URL}). */
@@ -81,7 +79,6 @@ public final class TouchqueClient {
         this.identity = new Identity(http);
         this.mobile = new Mobile(http);
         this.qrPairings = new QrPairings(http);
-        this.deviceRisk = new DeviceRisk(http);
         this.safeGuard = new SafeGuard(http);
     }
 
@@ -153,11 +150,6 @@ public final class TouchqueClient {
     /** Pairing a browser by QR code: the phone that scans it is the one asked to approve. */
     public QrPairings qrPairings() {
         return qrPairings;
-    }
-
-    /** Device risk: the device on your sign-up, reset, sign-in or approval page (a paid add-on). */
-    public DeviceRisk deviceRisk() {
-        return deviceRisk;
     }
 
     /** Safe Guard: Safe transactions approved on the approver's phone, for TouchqueSafeGuard. */

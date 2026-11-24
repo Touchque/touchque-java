@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -22,6 +24,8 @@ import javax.crypto.spec.PBEKeySpec;
 /** Offline Sign: QR challenge and typed-code approvals that work with the phone offline. */
 public final class Offline {
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final int DEVICE_CODE_LENGTH = 10;
+    private static final DateTimeFormatter UTC_MILLIS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC);
     private final TouchqueHttp http;
 
     /** Internal: use {@code tq.offline()}. */
@@ -40,6 +44,8 @@ public final class Offline {
         private boolean includeQrImage = true;
         private String requestId;
         private boolean requireNumberMatch;
+        private String qrFormat;
+        private boolean includeQrTerminal;
 
         public ChallengeOptions(String externalUsername) {
             this.externalUsername = externalUsername;
@@ -88,11 +94,31 @@ public final class Offline {
             this.requireNumberMatch = v;
             return this;
         }
+
+        /**
+         * "compact": a smaller QR ({@code qr} starts with {@code TQ3:}) for terminals and small
+         * screens, the same challenge and the same 7-character code. It carries no location block,
+         * so put what the phone should show in {@code details}. Default "standard" ({@code TQ2.}).
+         */
+        public ChallengeOptions qrFormat(String v) {
+            this.qrFormat = v;
+            return this;
+        }
+
+        /** True: the answer also has {@code qrTerminal}, the QR drawn with Unicode half blocks for a terminal. */
+        public ChallengeOptions includeQrTerminal(boolean v) {
+            this.includeQrTerminal = v;
+            return this;
+        }
     }
 
     /**
      * Issues an offline QR challenge. With number matching the answer has {@code challengeCode}:
-     * print it under the QR; the phone offers it among two decoys.
+     * print it under the QR; the phone offers it among two decoys. The answer's {@code qrFormat}
+     * says the format of {@code qr} ("standard" or "compact"); with
+     * {@link ChallengeOptions#includeQrTerminal(boolean)} it has {@code qrTerminal}: the QR drawn
+     * with Unicode half blocks (lines separated by "\n"), ready to print in a terminal (null when
+     * it could not be drawn).
      */
     public JsonNode challenge(ChallengeOptions o) {
         ObjectNode body = Json.object().put("externalUsername", o.externalUsername).put("type", o.type == null || o.type.isEmpty() ? "LOGIN" : o.type);
@@ -103,6 +129,8 @@ public final class Offline {
         if (!o.includeQrImage) body.put("includeQrImage", false);
         Json.put(body, "requestId", o.requestId);
         if (o.requireNumberMatch) body.put("requireNumberMatch", true);
+        Json.put(body, "qrFormat", o.qrFormat);
+        if (o.includeQrTerminal) body.put("includeQrTerminal", true);
         return http.post("/offline/challenge", body);
     }
 
@@ -128,16 +156,28 @@ public final class Offline {
     }
 
     /**
-     * For checking typed time-based codes while your server cannot reach Touchque (an outage):
-     * salted, slow digests of each user's next codes, never a key. Up to 1,000 users and 24,000
-     * user-steps a call; {@code steps} 1-480 (default 480, four hours). Check a code with
-     * {@link #matchTotpVerifier}. Requires the workspace policies offlineTotpEnabled and outageVerifiersEnabled.
+     * For checking typed codes while your server cannot reach Touchque (an outage): salted, slow
+     * digests of each user's next OUTAGE codes for one scope, never a key. Outage codes are not the
+     * normal time-based code: each scope (an organization, or your own outage server) has its own,
+     * the user's phone shows them under the normal code ("&lt;name&gt;: code for when Touchque can't
+     * be reached") once a call has named the scope for the user, and {@link #verifyTotp} never
+     * accepts them.
+     *
+     * <p>{@code scopeId} and {@code scopeName} are required: the id is 1-64 characters of a-z, 0-9,
+     * ".", "_", "-" (compared in lower case), the name 1-80 characters shown on the phone. Up to
+     * 1,000 users and 24,000 user-steps a call; {@code steps} 1-480 (default 480, four hours). The
+     * answer carries {@code scope}, {@code digestsPerStep} (1: one digest a step) and {@code kdf}.
+     * Check a code with {@link #matchTotpVerifier}. Requires the workspace policies offlineTotpEnabled
+     * and outageVerifiersEnabled. Fetch again every few minutes from the step you have: removed and
+     * frozen users fall out. A call without a scope is refused with 400 scope_required; quotas are
+     * per scope (429 scope_quota_exceeded) and per workspace.
      */
-    public JsonNode totpVerifiers(List<String> externalUsernames, Long fromStep, Integer steps) {
+    public JsonNode totpVerifiers(List<String> externalUsernames, String scopeId, String scopeName, Long fromStep, Integer steps) {
         ArrayNode users = Json.array();
         externalUsernames.forEach(users::add);
         ObjectNode body = Json.object();
         body.set("externalUsernames", users);
+        body.set("scope", Json.object().put("id", scopeId).put("name", scopeName));
         Json.put(body, "fromStep", fromStep);
         Json.put(body, "steps", steps);
         return http.post("/offline/totp/verifiers", body);
@@ -170,19 +210,145 @@ public final class Offline {
         Long fromStep = Json.lng(user, "fromStep");
         Long notAfter = Json.lng(verifiers, "notAfterStep");
         if (length == null || length <= 0 || iterations == null || fromStep == null || notAfter == null) return null;
+        Integer declared = Json.integer(verifiers, "digestsPerStep");
+        int per = declared == null || declared <= 0 ? 2 : declared;
         long now = (at != null ? at : Instant.now()).getEpochSecond() / stepSeconds;
         for (long step : new long[] {now, now - 1, now + 1}) {
             if (step < fromStep || step > notAfter) continue;
-            int i = (int) (step - fromStep) * 2 * length;
-            if (i + 2 * length > digests.length) continue;
+            int i = (int) (step - fromStep) * per * length;
+            if (i + per * length > digests.length) continue;
             byte[] stepSalt = concat(salt, (":" + step).getBytes(StandardCharsets.UTF_8));
             byte[] got = pbkdf2(given, stepSalt, iterations, length);
-            if (MessageDigest.isEqual(Arrays.copyOfRange(digests, i, i + length), got)
-                    || MessageDigest.isEqual(Arrays.copyOfRange(digests, i + length, i + 2 * length), got)) {
-                return step;
+            for (int k = 0; k < per; k++) {
+                if (MessageDigest.isEqual(Arrays.copyOfRange(digests, i + k * length, i + (k + 1) * length), got)) {
+                    return step;
+                }
             }
         }
         return null;
+    }
+
+    /**
+     * The next offline sign-ins of a person on one device (a laptop, a kiosk, a field tablet) that
+     * must sign them in with no network. Ask only right after a sign-in the person approved on the
+     * phone at that device itself, never for a remote session.
+     *
+     * <p>{@code scopeId} is the device: 1-64 characters of a-z, 0-9, ".", "_", "-" starting with a
+     * letter or a digit (compared in lower case; one id per device install); {@code scopeName}
+     * (1-80 characters) and {@code account} (the account the person signs in to there, 1-255
+     * characters) are shown on the phone. {@code count} 1-20 slots (null: 10), valid
+     * {@code validDays} 1-30 days (null: 14). The answer is
+     * {@code { scope: { id, name, epoch }, account, validUntil, codeLength, kdf: { name, iterations, length }, slots: [{ index, salt, digest, qr, qrTerminal }] }}:
+     * per slot the slow digest of a 10-character code and a QR ({@code TQ4:}) only the person's
+     * phone opens; nothing in it can produce a code. Offline, the device shows the lowest unused
+     * slot's QR, the person scans it with the Touchque app, approves and types the code
+     * (XXXXX-XXXXX); check it with {@link #verifyDeviceCode}. Indexes continue from the device's
+     * last pack and are never issued twice.
+     *
+     * <p>Requires the workspace policies offlineSignEnabled and offlineDevicePacksEnabled (403
+     * offline_device_packs_disabled); refused under a passkey-only policy (403
+     * phishing_resistant_required), for a phone not enrolled for offline sign (409
+     * device_not_enrolled_for_offline), for a revoked device (409 scope_revoked) and after 12 packs
+     * an hour per person and device (429 too_many_packs).
+     */
+    public JsonNode issueDevicePack(String externalUsername, String scopeId, String scopeName, String account, Integer count, Integer validDays) {
+        ObjectNode body = Json.object().put("externalUsername", externalUsername);
+        body.set("scope", Json.object().put("id", scopeId).put("name", scopeName));
+        body.put("account", account);
+        Json.put(body, "count", count);
+        Json.put(body, "validDays", validDays);
+        return http.post("/offline/device-packs", body);
+    }
+
+    /**
+     * A device's offline sign-ins stop (lost, stolen, reinstalled): it gets no more packs, and the
+     * person's phone refuses its codes once it has the list. With {@code externalUsername} null,
+     * every person's packs on that device. {@code reason}: up to 64 characters (null: "revoked").
+     * The answer is {@code { revoked }}, how many packs were revoked. A reinstalled device needs a
+     * new scope id.
+     */
+    public JsonNode revokeDeviceScope(String scopeId, String externalUsername, String reason) {
+        ObjectNode body = Json.object().put("scopeId", scopeId);
+        Json.put(body, "externalUsername", externalUsername);
+        Json.put(body, "reason", reason);
+        return http.post("/offline/device-packs/revoke", body);
+    }
+
+    /** A slot the device accepted while it had no network, and when (sent in UTC). */
+    public record DeviceUse(long index, Instant at) {
+    }
+
+    /**
+     * The slots a device accepted while it had no network (1-100, each within the last 60 days),
+     * sent once it is back online: Touchque writes one log row per slot with the time it happened.
+     * The answer is {@code { recorded, ignored }} (an index never issued or repeated, or a time out
+     * of range, is ignored); 404 unknown_scope when the device has no pack for that person.
+     */
+    public JsonNode reportDevicePackUse(String scopeId, String externalUsername, List<DeviceUse> used) {
+        ArrayNode entries = Json.array();
+        for (DeviceUse u : used) entries.add(Json.object().put("index", u.index()).put("at", UTC_MILLIS.format(u.at())));
+        ObjectNode body = Json.object().put("scopeId", scopeId).put("externalUsername", externalUsername);
+        body.set("used", entries);
+        return http.post("/offline/device-packs/report", body);
+    }
+
+    /**
+     * A typed offline sign-in code in its canonical form: upper case, without spaces or dashes. Null
+     * unless it is exactly 10 characters of the codes' alphabet (A-Z and 2-9 without I and O).
+     */
+    public static String normalizeDeviceCode(String code) {
+        if (code == null) return null;
+        StringBuilder given = new StringBuilder(DEVICE_CODE_LENGTH);
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == 0x0B || c == '-') continue;
+            if (c >= 'a' && c <= 'z') c = (char) (c - 'a' + 'A');
+            if (given.length() == DEVICE_CODE_LENGTH || CODE_ALPHABET.indexOf(c) < 0) return null;
+            given.append(c);
+        }
+        return given.length() == DEVICE_CODE_LENGTH ? given.toString() : null;
+    }
+
+    /** An offline sign-in code the way the phone shows it, {@code XXXXX-XXXXX}; null unless {@link #normalizeDeviceCode} accepts it. */
+    public static String formatDeviceCode(String code) {
+        String given = normalizeDeviceCode(code);
+        return given == null ? null : given.substring(0, 5) + "-" + given.substring(5);
+    }
+
+    /**
+     * Checks the code a person typed against one slot of an offline sign-in pack, on the device and
+     * with no network: PBKDF2-SHA256(code, salt || ":" || index, kdf iterations, kdf length) compared
+     * in constant time with the slot's digest. Case, spaces and dashes are ignored; anything that is
+     * not 10 characters of the codes' alphabet is false without computing the digest, and so is a KDF
+     * other than pbkdf2-sha256. Check the lowest unused slot only. The digest takes a moment by
+     * design (600,000 iterations).
+     *
+     * @param kdf  the pack's {@code kdf}
+     * @param slot one element of the pack's {@code slots}
+     */
+    public static boolean verifyDeviceCode(JsonNode kdf, JsonNode slot, String code) {
+        String given = normalizeDeviceCode(code);
+        if (given == null || kdf == null || slot == null) return false;
+        String name = Json.str(kdf, "name");
+        if (name != null && !name.isEmpty() && !name.equals("pbkdf2-sha256")) return false;
+        Long iterations = Json.lng(kdf, "iterations");
+        Long length = Json.lng(kdf, "length");
+        Long index = Json.lng(slot, "index");
+        String saltText = Json.str(slot, "salt");
+        String digestText = Json.str(slot, "digest");
+        if (iterations == null || length == null || index == null || saltText == null || digestText == null) return false;
+        if (iterations < 1 || iterations > Integer.MAX_VALUE || length < 1 || index < 1) return false;
+        byte[] salt;
+        byte[] digest;
+        try {
+            salt = Base64.getDecoder().decode(saltText);
+            digest = Base64.getDecoder().decode(digestText);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (digest.length != length) return false;
+        byte[] got = pbkdf2(given, concat(salt, (":" + index).getBytes(StandardCharsets.US_ASCII)), (int) (long) iterations, digest.length);
+        return MessageDigest.isEqual(got, digest);
     }
 
     private static byte[] concat(byte[] a, byte[] b) {

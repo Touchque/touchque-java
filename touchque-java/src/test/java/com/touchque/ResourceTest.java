@@ -13,6 +13,7 @@ import com.touchque.internal.Json;
 import com.touchque.resources.Assist;
 import com.touchque.resources.LoginRequestOptions;
 import com.touchque.resources.Mobile;
+import com.touchque.resources.Offline;
 import com.touchque.resources.Recovery;
 import com.touchque.resources.Risk;
 import java.time.Duration;
@@ -68,6 +69,12 @@ class ResourceTest {
 
     private static List<String> codes(List<RiskReason> reasons) {
         return reasons.stream().map(RiskReason::code).toList();
+    }
+
+    @Test
+    void riskCheckPassesTheDeviceRiskIdentificationThrough() {
+        assertTrue(api.client().risk().check(new Risk.CheckOptions(USER).deviceRiskRequestId("dre_aaaaaaaaaaaaaaaaaaaaaa")).prompt());
+        assertEquals("dre_aaaaaaaaaaaaaaaaaaaaaa", api.get("/__test/last-check").get("deviceRiskRequestId").asText());
     }
 
     @Test
@@ -381,5 +388,69 @@ class ResourceTest {
         JsonNode availability = tq.webauthn().primaryAvailability();
         assertTrue(availability.get("enabled").asBoolean());
         assertEquals("preferred", availability.get("userVerification").asText());
+    }
+
+    @Test
+    void offlineChallengeCompactQrForATerminal() {
+        TouchqueClient tq = api.client();
+        JsonNode ch = tq.offline().challenge(new Offline.ChallengeOptions(USER).qrFormat("compact").includeQrTerminal(true));
+        assertEquals(Json.toNode(Map.of("externalUsername", USER, "type", "LOGIN", "qrFormat", "compact", "includeQrTerminal", true)), api.lastCall().get("body"));
+        assertTrue(ch.get("qr").asText().startsWith("TQ3:"));
+        assertEquals("compact", ch.get("qrFormat").asText());
+        assertTrue(ch.get("qrTerminal").asText().contains("\n"));
+
+        JsonNode standard = tq.offline().challenge(new Offline.ChallengeOptions(USER));
+        assertEquals(Json.toNode(Map.of("externalUsername", USER, "type", "LOGIN")), api.lastCall().get("body"));
+        assertTrue(standard.get("qr").asText().startsWith("TQ2."));
+        assertEquals("standard", standard.get("qrFormat").asText());
+        assertFalse(standard.has("qrTerminal"));
+    }
+
+    /** The shared fake answers 1,000 iterations, and the code of slot i is "ABCDEFGH" + two alphabet characters from i. */
+    private static String fakeDeviceCode(int index) {
+        String a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        return "ABCDEFGH" + a.charAt(index % 32) + a.charAt(index / 32 % 32);
+    }
+
+    private JsonNode lastBodyTo(String path) {
+        JsonNode last = null;
+        for (JsonNode c : api.calls()) {
+            if (path.equals(c.get("path").asText())) last = c.get("body");
+        }
+        return last;
+    }
+
+    @Test
+    void offlineDevicePacksIssueCheckReportRevoke() {
+        TouchqueClient tq = api.client();
+        String scope = "pc-0f1e2d3c4b5a6978";
+        JsonNode pack = tq.offline().issueDevicePack(USER, scope, "LAPTOP-JANE", "ACME\\jane", 3, null);
+        assertEquals(Json.toNode(Map.of("externalUsername", USER, "scope", Map.of("id", scope, "name", "LAPTOP-JANE"), "account", "ACME\\jane", "count", 3)), lastBodyTo("/offline/device-packs"));
+        JsonNode slots = pack.get("slots");
+        assertEquals(List.of(1L, 2L, 3L), List.of(slots.get(0).get("index").asLong(), slots.get(1).get("index").asLong(), slots.get(2).get("index").asLong()));
+        assertEquals(List.of("0123456789abcdef", "10", "1000", "TQ4:SLOT1"),
+                List.of(pack.get("scope").get("epoch").asText(), pack.get("codeLength").asText(), pack.get("kdf").get("iterations").asText(), slots.get(0).get("qr").asText()));
+        assertTrue(Instant.parse(pack.get("validUntil").asText()).isAfter(Instant.now()));
+        assertTrue(Offline.verifyDeviceCode(pack.get("kdf"), slots.get(0), Offline.formatDeviceCode(fakeDeviceCode(1)).toLowerCase(java.util.Locale.ROOT)));
+        assertFalse(Offline.verifyDeviceCode(pack.get("kdf"), slots.get(0), fakeDeviceCode(2)));
+        assertTrue(Offline.verifyDeviceCode(pack.get("kdf"), slots.get(1), fakeDeviceCode(2)));
+        // The next pack continues the indexes.
+        JsonNode again = tq.offline().issueDevicePack(USER, scope, "LAPTOP-JANE", "ACME\\jane", 2, 7);
+        assertEquals(4, again.get("slots").get(0).get("index").asInt());
+        assertEquals(7, lastBodyTo("/offline/device-packs").get("validDays").asInt());
+
+        Instant at = Instant.parse("2026-11-12T08:30:00Z");
+        JsonNode report = tq.offline().reportDevicePackUse(scope, USER, List.of(new Offline.DeviceUse(1, at), new Offline.DeviceUse(99, at)));
+        assertEquals(List.of(1, 1), List.of(report.get("recorded").asInt(), report.get("ignored").asInt()));
+        assertEquals(Json.toNode(Map.of("scopeId", scope, "externalUsername", USER, "used", List.of(
+                Map.of("index", 1, "at", "2026-11-12T08:30:00.000Z"), Map.of("index", 99, "at", "2026-11-12T08:30:00.000Z")))), lastBodyTo("/offline/device-packs/report"));
+        assertEquals(404, assertThrows(TouchqueApiException.class, () -> tq.offline().reportDevicePackUse("pc-other", USER, List.of(new Offline.DeviceUse(1, at)))).status());
+
+        assertEquals(1, tq.offline().revokeDeviceScope(scope, null, "lost").get("revoked").asInt());
+        assertEquals(Json.toNode(Map.of("scopeId", scope, "reason", "lost")), lastBodyTo("/offline/device-packs/revoke"));
+        assertEquals(409, assertThrows(TouchqueApiException.class, () -> tq.offline().issueDevicePack(USER, scope, "LAPTOP-JANE", "ACME\\jane", null, null)).status());
+        assertEquals(404, assertThrows(TouchqueApiException.class, () -> tq.offline().issueDevicePack("nobody@acme.com", scope, "LAPTOP-JANE", "ACME\\nobody", null, null)).status());
+        api.opts(Map.of("devicePacksDisabled", true));
+        assertEquals(403, assertThrows(TouchqueApiException.class, () -> tq.offline().issueDevicePack(USER, "pc-2", "KIOSK", "kiosk", null, null)).status());
     }
 }

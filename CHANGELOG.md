@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file. The
 format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [6.0.0] — 2026-11-24
+
+### Breaking
+- **Outage codes are bound to one scope (Touchque API, 2026-11-11).** `offline().totpVerifiers(List<String> externalUsernames, String scopeId, String scopeName, Long fromStep, Integer steps)` takes the scope (required): the organization or your own outage server the codes are for. Touchque now returns digests of that scope's own outage codes, never of the normal time-based code, so a list fetched for one scope is worthless for any other scope and `verifyTotp()` never accepts its codes. The user's phone shows the scope's code under the normal time-based code ("<name>: code for when Touchque can't be reached") once a call has named the scope for them; tell your users to type that code during an outage. The answer carries `scope` and `digestsPerStep` (1: one digest a step, PBKDF2-SHA256 2,000 iterations, 6 bytes); `Offline.matchTotpVerifier()` reads `digestsPerStep` (two a step for answers without it). A call without a scope is refused with 400 `scope_required`; quotas are per scope (429 `scope_quota_exceeded`) and per workspace (429 `integration_quota_exceeded`).
+
+### Removed
+- Device risk moved to its own SDK, Maven `com.touchque:touchque-device-risk` (breaking: ships as 6.0.0). `TouchqueClient.deviceRisk()`, `com.touchque.resources.DeviceRisk` (with `CheckOptions`, `CheckResult`, `Signal`, `SearchOptions`, `SearchResult`) and `Webhook.EVENT_DEVICE_RISK_SIGNAL` / `EVENT_DEVICE_RISK_ALERT` are gone from this package; use `com.touchque.devicerisk.DeviceRiskClient` instead. `deviceRisk(...)` and `deviceRiskRequestId(...)` stay on `LoginRequestOptions` and `Risk.CheckOptions`: the Touchque Device Risk identification, passed through.
+
+### Added
+- **Offline sign-in packs: a device's next offline sign-ins** (a laptop, a kiosk, a field tablet with no network). `offline().issueDevicePack(String externalUsername, String scopeId, String scopeName, String account, Integer count, Integer validDays)` (`POST /offline/device-packs`) returns the slots (`index`, `salt`, `digest`, `qr`: a `TQ4:` QR only the person's phone opens, `qrTerminal`), the `kdf` and `validUntil`; nothing in it can produce a code. `offline().revokeDeviceScope(String scopeId, String externalUsername, String reason)` stops a lost, stolen or reinstalled device, `offline().reportDevicePackUse(String scopeId, String externalUsername, List<Offline.DeviceUse> used)` sends the slots used offline once it is back online. `Offline.verifyDeviceCode(JsonNode kdf, JsonNode slot, String code)` checks a typed 10-character code on the device with no network: PBKDF2-SHA256 over salt || ":" || index, compared in constant time; a malformed code is refused without computing. `Offline.normalizeDeviceCode`, `Offline.formatDeviceCode` (`XXXXX-XXXXX`). Requires the workspace policies `offlineSignEnabled` and `offlineDevicePacksEnabled`. Tested against the shared vectors (`fixtures/offline-device-vectors.json`).
+- Offline challenge: `Offline.ChallengeOptions.qrFormat("compact")` (a smaller `TQ3:` QR for terminals and small screens: the same challenge and the same 7-character code, without the location block, so put what the phone should show in `details`) and `includeQrTerminal(true)`. The answer's `qrFormat` says the format of `qr`, and `qrTerminal` is the QR drawn with Unicode half blocks, ready to print in a terminal.
+
 ## [5.5.0] — 2026-11-17
 
 ### Added

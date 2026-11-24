@@ -99,16 +99,19 @@ public final class LoginRequestOptions {
     }
 
     /**
-     * The page's device report from {@code @touchque/web} ({@code deviceRisk.collect({ purpose })}), passed
-     * through untouched. Used only when your workspace turned Device risk on: its signals only ever ask
-     * for more, and a device your admin marked "step up always" asks at once.
+     * The Touchque Device Risk report (from the Device Risk SDK's {@code collect} call), passed through
+     * untouched; optional. Used only when your workspace turned Device risk on: its signals only ever ask
+     * for more.
      */
     public LoginRequestOptions deviceRisk(String v) {
         this.deviceRisk = v;
         return this;
     }
 
-    /** The page's identification ({@code deviceRisk.identify()}), preferred over deviceRisk; for this account only. */
+    /**
+     * The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
+     * Preferred over {@link #deviceRisk(String)}; for this account only.
+     */
     public LoginRequestOptions deviceRiskRequestId(String v) {
         this.deviceRiskRequestId = v;
         return this;

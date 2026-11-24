@@ -18,6 +18,7 @@ import com.touchque.flow.Steps;
 import com.touchque.internal.Crypto;
 import com.touchque.internal.Json;
 import com.touchque.internal.TouchqueHttp;
+import com.touchque.resources.Offline;
 import com.touchque.resources.Risk;
 import com.touchque.resources.Webhook;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +27,10 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +39,49 @@ import org.junit.jupiter.api.Test;
  * matches exactly like the server and the other SDKs.
  */
 class VectorTest {
+    @Test
+    void offlineDeviceCodeVectors() {
+        ObjectNode fx = Support.fixture("offline-device-vectors.json");
+        for (JsonNode c : fx.get("normalize")) {
+            assertEquals(c.get("expected").isNull() ? null : c.get("expected").asText(), Offline.normalizeDeviceCode(c.get("input").asText()));
+        }
+        for (JsonNode c : fx.get("codes")) {
+            assertEquals(c.get("expectedCode").asText(), Offline.normalizeDeviceCode(c.get("expectedCode").asText()));
+        }
+        assertEquals(fx.get("slotQr").get("expectedFormatted").asText(), Offline.formatDeviceCode(fx.get("slotQr").get("expectedCode").asText()));
+        assertEquals("5KMY9-TPZAQ", Offline.formatDeviceCode(" 5kmy9 tpzaq\n"));
+        assertNull(Offline.normalizeDeviceCode(null));
+        assertNull(Offline.normalizeDeviceCode("5KMY9-TPZAQ1"));
+        assertNull(Offline.formatDeviceCode("5KMY9-TPZA"));
+
+        JsonNode d = fx.get("digest");
+        ObjectNode kdf = (ObjectNode) d.get("kdf");
+        ObjectNode slot = Json.object().put("index", d.get("index").asLong())
+                .put("salt", Base64.getEncoder().encodeToString(HexFormat.of().parseHex(d.get("saltHex").asText())))
+                .put("digest", Base64.getEncoder().encodeToString(HexFormat.of().parseHex(d.get("expectedDigestHex").asText())));
+        String code = d.get("code").asText();
+        assertTrue(Offline.verifyDeviceCode(kdf, slot, code));
+        assertTrue(Offline.verifyDeviceCode(kdf, slot, fx.get("slotQr").get("expectedFormatted").asText().toLowerCase(Locale.ROOT)));
+        assertFalse(Offline.verifyDeviceCode(kdf, slot, "PDG4MSATZB")); // another slot's code
+        assertFalse(Offline.verifyDeviceCode(kdf, slot.deepCopy().put("index", d.get("index").asLong() + 1), code)); // the index is in the salt
+        assertFalse(Offline.verifyDeviceCode(kdf.deepCopy().put("name", "scrypt"), slot, code));
+        assertFalse(Offline.verifyDeviceCode(kdf.deepCopy().put("length", 32), slot, code));
+        assertFalse(Offline.verifyDeviceCode(kdf, slot.deepCopy().put("salt", "not base64!"), code));
+    }
+
+    @Test
+    void offlineDeviceCodeRefusesAMalformedCodeWithoutComputing() {
+        // A billion iterations would take minutes: an answer in time means nothing was computed.
+        ObjectNode slow = Json.object().put("name", "pbkdf2-sha256").put("iterations", 1_000_000_000).put("length", 16);
+        String zero = Base64.getEncoder().encodeToString(new byte[16]);
+        ObjectNode slot = Json.object().put("index", 7).put("salt", zero).put("digest", zero);
+        long started = System.nanoTime();
+        for (String typed : new String[] {"", "5KMY9TPZA", "5KMY9TPZAQ1", "ABCDEFGHI0", "ABCDEFGHIO", "5KMY9_TPZAQ", "5KMY9TPZAÉ"}) {
+            assertFalse(Offline.verifyDeviceCode(slow, slot, typed));
+        }
+        assertTrue(System.nanoTime() - started < 1_000_000_000L);
+    }
+
     @Test
     void signatureVectors() {
         ObjectNode fx = Support.fixture("signature-vectors.json");

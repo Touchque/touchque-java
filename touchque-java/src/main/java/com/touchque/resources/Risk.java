@@ -73,13 +73,16 @@ public final class Risk {
             return this;
         }
 
-        /** The page's device report from {@code @touchque/web} ({@code deviceRisk.collect}): a device signal is never silent. */
+        /** The Touchque Device Risk report (from the Device Risk SDK's {@code collect} call), passed through untouched; optional. A device signal is never silent. */
         public CheckOptions deviceRisk(String v) {
             this.deviceRisk = v;
             return this;
         }
 
-        /** The page's identification ({@code deviceRisk.identify()}), preferred over deviceRisk; for this account only. */
+        /**
+         * The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
+         * Preferred over {@link #deviceRisk(String)}; for this account only.
+         */
         public CheckOptions deviceRiskRequestId(String v) {
             this.deviceRiskRequestId = v;
             return this;

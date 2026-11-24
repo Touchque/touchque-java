@@ -183,12 +183,41 @@ class OrgAgentMcpTest {
     }
 
     @Test
+    void matchTwoDigestsPerStepWhenDigestsPerStepIsAbsent() throws Exception {
+        byte[] salt = new byte[16];
+        java.util.Arrays.fill(salt, (byte) 7);
+        long from = 1000;
+        java.io.ByteArrayOutputStream parts = new java.io.ByteArrayOutputStream();
+        for (long s = from; s < from + 4; s++) {
+            parts.write(pbkdf2("AAAAAA2", salt, s));
+            parts.write(pbkdf2("BBBBBB2", salt, s));
+        }
+        JsonNode v = Json.parseObject("{\"stepSeconds\":30,\"fromStep\":1000,\"steps\":4,\"notAfterStep\":1003,\"kdf\":{\"name\":\"pbkdf2-sha256\",\"iterations\":10,\"length\":4},\"users\":[]}");
+        JsonNode user = Json.parseObject("{\"externalUsername\":\"a@b.com\",\"fromStep\":1000,\"salt\":\""
+                + java.util.Base64.getEncoder().encodeToString(salt) + "\",\"digests\":\""
+                + java.util.Base64.getEncoder().encodeToString(parts.toByteArray()) + "\"}");
+        Instant at = Instant.ofEpochSecond((from + 1) * 30 + 5);
+        assertEquals(from + 1, Offline.matchTotpVerifier(v, user, "aaa-aaa2", at));
+        assertEquals(from + 1, Offline.matchTotpVerifier(v, user, "BBBBBB2", at));
+        assertNull(Offline.matchTotpVerifier(v, user, "CCCCCC2", at));
+    }
+
+    private static byte[] pbkdf2(String code, byte[] salt, long step) throws Exception {
+        byte[] stepSalt = java.util.Arrays.copyOf(salt, salt.length + (":" + step).length());
+        System.arraycopy((":" + step).getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, stepSalt, salt.length, (":" + step).length());
+        return javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(new javax.crypto.spec.PBEKeySpec(code.toCharArray(), stepSalt, 10, 32)).getEncoded();
+    }
+
+    @Test
     void outageVerifiersFetchThenMatchOffline() {
         api.link("vpn@example.com");
         TouchqueClient tq = api.client();
         Instant now = Instant.now();
         long step = now.getEpochSecond() / 30;
-        JsonNode v = tq.offline().totpVerifiers(List.of("vpn@example.com", "nobody@example.com"), step - 1, 4);
+        JsonNode v = tq.offline().totpVerifiers(List.of("vpn@example.com", "nobody@example.com"), "acme", "Acme", step - 1, 4);
+        assertEquals(1, v.get("digestsPerStep").asInt());
+        assertEquals("acme", v.get("scope").get("id").asText());
         assertEquals(1, v.get("users").size());
         JsonNode user = v.get("users").get(0);
         assertEquals("vpn@example.com", user.get("externalUsername").asText());
@@ -197,6 +226,6 @@ class OrgAgentMcpTest {
         assertNull(Offline.matchTotpVerifier(v, user, "K7P2QXA", now.plusSeconds(3600)));
         assertNull(Offline.matchTotpVerifier(v, user, "K7P2QX1", now));
         api.opts(Map.of("outageVerifiersDisabled", true));
-        assertThrows(TouchqueApiException.class, () -> tq.offline().totpVerifiers(List.of("vpn@example.com"), null, null));
+        assertThrows(TouchqueApiException.class, () -> tq.offline().totpVerifiers(List.of("vpn@example.com"), "acme", "Acme", null, null));
     }
 }
