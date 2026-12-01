@@ -39,11 +39,15 @@ public abstract class TouchqueFeatureException extends TouchqueApiException {
     }
 
     /**
-     * The exception for an error answer: a {@code TouchqueFeatureException} subclass for
-     * the three feature codes, else a {@link TouchqueApiException}.
+     * The exception for an error answer: {@link TouchqueRiskUnavailableException} for
+     * {@code risk_unavailable}, a {@code TouchqueFeatureException} subclass for the three feature
+     * codes, else a {@link TouchqueApiException}.
      */
     public static TouchqueApiException of(int status, ObjectNode body, String message) {
         String error = Json.str(body, "error");
+        if (TouchqueErrorCodes.RISK_UNAVAILABLE.equals(Json.str(body, "code")) || TouchqueErrorCodes.RISK_UNAVAILABLE.equals(error)) {
+            return new TouchqueRiskUnavailableException(status, body, message);
+        }
         if ("feature_not_in_plan".equals(error)) return new TouchqueFeatureNotInPlanException(status, body, message);
         if ("feature_read_only".equals(error)) return new TouchqueFeatureReadOnlyException(status, body, message);
         if ("feature_off".equals(error)) return new TouchqueFeatureOffException(status, body, message);

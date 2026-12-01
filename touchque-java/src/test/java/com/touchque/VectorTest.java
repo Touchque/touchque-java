@@ -231,6 +231,9 @@ class VectorTest {
                     expected.get("reasonCodes").forEach(x -> codes.add(x.asText()));
                     assertEquals(codes, res.reasons().stream().map(RiskReason::code).toList());
                     assertEquals(expected.get("assurance").asText(), res.assurance());
+                    // null: no correlationId in the result (absent, or not of the accepted shape).
+                    JsonNode id = expected.get("correlationId");
+                    assertEquals(id == null || id.isNull() ? null : id.asText(), res.correlationId(), c.get("name").asText());
                 }
             }
         }

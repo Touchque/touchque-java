@@ -14,6 +14,7 @@ import com.touchque.flow.Step;
 import com.touchque.internal.Json;
 import com.touchque.internal.SdkLog;
 import com.touchque.resources.Offline;
+import com.touchque.resources.WebAuthn;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -160,7 +161,9 @@ public final class RelayHandler<T> {
         if (lu[1] != null) return (RelayResponse) lu[1];
         String user = (String) lu[0];
         List<LoginDetail> details = o.getDetails == null ? null : o.getDetails.apply(req.nativeRequest());
-        Guard.Input input = guardInput(req, user, o.actionType, details, o.getLoginUser != null, o.silentSignIn);
+        Guard.Input input = guardInput(req, user, o.actionType, details, o.getLoginUser != null, o.silentSignIn)
+                // @touchque/web runs the passkey step through this handler's /passkey/login routes.
+                .deviceRisk(deviceRisk(req)).passkeyCapable(true);
         // Polling an approval already sent is not a new attempt: its own, larger per-IP budget, never the user's push budget.
         boolean poll = Guard.isStatusPoll(tq, input);
         RelayResponse limited = poll ? allow(req, "login-poll", null, POLLS_PER_ATTEMPT) : allow(req, "login", user, 1);
@@ -202,6 +205,15 @@ public final class RelayHandler<T> {
                 .token(nonEmpty(req.header().apply(Guard.TOKEN_HEADER))).offline("1".equals(offline) || "true".equals(offline))
                 .code(nonEmpty(req.header().apply(Guard.CODE_HEADER))).codeType(nonEmpty(req.header().apply(Guard.CODE_TYPE_HEADER)))
                 .enroll(enroll).browserProof(nonEmpty(proof)).silentSignIn(silent);
+    }
+
+    /**
+     * The page's Device risk identification: the JSON body's {@code touchque_request_id}, then the
+     * {@code X-Touchque-Device} header, or the deviceRisk option's (see {@link Guard#deviceRiskInput}).
+     */
+    private String deviceRisk(RelayRequest<T> req) {
+        JsonNode field = req.body() == null ? null : req.body().get(Guard.DEVICE_RISK_FIELD);
+        return Guard.deviceRiskInput(req.nativeRequest(), o.deviceRisk, o.deviceRiskRequired, field, req.header().apply(Guard.DEVICE_HEADER));
     }
 
     /** A step or a refusal, as Guard.response builds it (the same answer as {@code @RequireTouchque}'s without an errorBody). */
@@ -307,7 +319,8 @@ public final class RelayHandler<T> {
         RelayResponse limited = allow(req, "passkey-verify", null, 1);
         if (limited != null) return limited;
         try {
-            JsonNode r = tq.webauthn().primaryVerify(bodyString(req.body(), "attemptId"), bodyObject(req.body(), "response"));
+            JsonNode r = tq.webauthn().primaryVerify(new WebAuthn.PrimaryVerifyOptions(bodyString(req.body(), "attemptId"), bodyObject(req.body(), "response"))
+                    .clientIp(req.ip() != null && !req.ip().isEmpty() ? req.ip() : null).userAgent(req.userAgent()).deviceRiskRequestId(deviceRisk(req)));
             if (Json.bool(r, "success")) {
                 RelayResponse res = new RelayResponse(200);
                 String who = Json.str(r, "externalUsername");
@@ -367,7 +380,7 @@ public final class RelayHandler<T> {
     private RelayResponse passkeyRegisterOptions(RelayRequest<T> req) {
         String userId = userId(req);
         if (userId == null) return unauthorized();
-        Guard.Input input = guardInput(req, userId, PASSKEY_ENROLL_ACTION, null, false, null);
+        Guard.Input input = guardInput(req, userId, PASSKEY_ENROLL_ACTION, null, false, null).deviceRisk(deviceRisk(req));
         try {
             if (req.header().apply(Guard.TOKEN_HEADER) == null || req.header().apply(Guard.TOKEN_HEADER).isEmpty()) {
                 try {

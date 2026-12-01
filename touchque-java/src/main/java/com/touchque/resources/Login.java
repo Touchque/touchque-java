@@ -36,9 +36,20 @@ public final class Login {
 
     /**
      * A push to the user's phone with every option: transaction details, the end user's IP and
-     * browser, number matching, the browser proof of silent sign-ins, context for your Actions,
-     * security changes, a destination, a QR pairing. With behavioral biometrics on, the answer has
-     * {@code telemetryToken} for the {@code @touchque/web} widget.
+     * browser, number matching, the browser proof of silent sign-ins, the page's Device risk
+     * identification, the silent check it follows ({@code parentCorrelationId}), context for your
+     * Actions, security changes, a destination, a QR pairing. With behavioral biometrics on, the answer
+     * has {@code telemetryToken} for the {@code @touchque/web} widget. The answer has
+     * {@code caseCode}, {@code reasons} and {@code riskLevel}.
+     *
+     * <pre>{@code
+     * String device = request.getParameter("touchque_request_id");
+     * Risk.CheckResult risk = tq.risk().check(new Risk.CheckOptions(user).clientIp(ip).deviceRiskRequestId(device));
+     * Login.RequestResult sent = tq.login().request(new LoginRequestOptions(user).clientIp(ip).deviceRiskRequestId(device)
+     *         .parentCorrelationId(risk.correlationId())); // the push and the check are one sign-in
+     * }</pre>
+     *
+     * @throws com.touchque.TouchqueRiskUnavailableException 503 risk_unavailable: the risk check could not answer and your workspace refuses then (retryable)
      */
     public RequestResult request(LoginRequestOptions options) {
         return TouchqueHttp.to(http.post("/login/request", options.toJson()), RequestResult.class);
@@ -62,6 +73,7 @@ public final class Login {
      * @throws TouchquePasskeyRequiredException only a passkey can approve (policy), or the user tapped Approve during a call (step_up)
      * @throws TouchqueRejectedException the user rejected it
      * @throws TouchqueTimeoutException it expired or the timeout passed
+     * @throws com.touchque.TouchqueRiskUnavailableException 503 risk_unavailable: the risk check could not answer and your workspace refuses then (retryable)
      */
     public VerifyResult verify(LoginRequestOptions options) {
         RequestResult sent = TouchqueHttp.to(http.post("/login/request", options.toJson(false)), RequestResult.class);
@@ -162,27 +174,43 @@ public final class Login {
      * The answer of {@code POST /login/request}. {@code challengeCode}: the number to show with
      * number matching. {@code caseCode}: the "Why?" code of this decision. {@code requiresPasskey}:
      * a phishing-resistant policy demands a passkey, no push was sent. {@code destination}:
-     * {@code {known, lookalike}} when you sent one.
+     * {@code {known, lookalike}} when you sent one. {@code riskLevel}: how risky Touchque's risk
+     * engine found the request, one of {@link com.touchque.RiskLevel} (null from older servers).
      */
     public record RequestResult(String requestId, String challengeCode, String message, String expiresAt, String caseCode,
-                                List<RiskReason> reasons, boolean requiresPasskey, String telemetryToken, JsonNode canary, JsonNode destination) {
+                                List<RiskReason> reasons, boolean requiresPasskey, String telemetryToken, JsonNode canary, JsonNode destination,
+                                String riskLevel) {
+        /** The answer without {@code riskLevel} (null), as before it was added. */
+        public RequestResult(String requestId, String challengeCode, String message, String expiresAt, String caseCode,
+                             List<RiskReason> reasons, boolean requiresPasskey, String telemetryToken, JsonNode canary, JsonNode destination) {
+            this(requestId, challengeCode, message, expiresAt, caseCode, reasons, requiresPasskey, telemetryToken, canary, destination, null);
+        }
     }
 
     /**
      * Where a request is: {@code status} PENDING, CONFIRMED, REJECTED or EXPIRED. {@code provisional}:
      * Vishing Shield, approved during a call and waiting for the phone to re-confirm.
      * {@code expiresAt}: when the request expires (ISO 8601; a Vishing Shield escalation to a passkey
-     * extends it), null when the API did not say.
+     * extends it), null when the API did not say. {@code riskLevel}: the request's {@link com.touchque.RiskLevel}
+     * (null from older servers).
      */
     public record Status(String status, String externalUsername, String type, String referenceId, List<LoginDetail> details, boolean consumed,
                          boolean requiresPasskey, String confirmedVia, Assurance assurance, String rejectReason, boolean provisional,
-                         String reconfirmedAt, boolean revoked, String revokeReason, JsonNode reply, String expiresAt) {
-        /** The answer without {@code expiresAt} (null), as before it was added. */
+                         String reconfirmedAt, boolean revoked, String revokeReason, JsonNode reply, String expiresAt, String riskLevel) {
+        /** The answer without {@code riskLevel} (null), as before it was added. */
+        public Status(String status, String externalUsername, String type, String referenceId, List<LoginDetail> details, boolean consumed,
+                      boolean requiresPasskey, String confirmedVia, Assurance assurance, String rejectReason, boolean provisional,
+                      String reconfirmedAt, boolean revoked, String revokeReason, JsonNode reply, String expiresAt) {
+            this(status, externalUsername, type, referenceId, details, consumed, requiresPasskey, confirmedVia, assurance, rejectReason, provisional,
+                    reconfirmedAt, revoked, revokeReason, reply, expiresAt, null);
+        }
+
+        /** The answer without {@code expiresAt} and {@code riskLevel} (null), as before they were added. */
         public Status(String status, String externalUsername, String type, String referenceId, List<LoginDetail> details, boolean consumed,
                       boolean requiresPasskey, String confirmedVia, Assurance assurance, String rejectReason, boolean provisional,
                       String reconfirmedAt, boolean revoked, String revokeReason, JsonNode reply) {
             this(status, externalUsername, type, referenceId, details, consumed, requiresPasskey, confirmedVia, assurance, rejectReason, provisional,
-                    reconfirmedAt, revoked, revokeReason, reply, null);
+                    reconfirmedAt, revoked, revokeReason, reply, null, null);
         }
     }
 

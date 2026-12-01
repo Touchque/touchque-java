@@ -39,7 +39,7 @@ public class TouchqueApiException extends TouchqueException {
         return body;
     }
 
-    /** Machine-readable error code, e.g. {@code device_not_linked}. */
+    /** Machine-readable error code, e.g. {@code device_not_linked}; see {@link TouchqueErrorCodes}. */
     public String code() {
         return Json.str(body, "code");
     }
@@ -49,7 +49,11 @@ public class TouchqueApiException extends TouchqueException {
         return Json.str(body, "error");
     }
 
-    /** Why a request was refused (offline codes, blocked requests). */
+    /**
+     * Why a request was refused (offline codes, blocked requests). With the code
+     * {@code passkey_required} or {@code blocked}: what lies behind it ({@code action}: one of your
+     * Touchque Actions, {@code risk}…).
+     */
     public String reason() {
         return Json.str(body, "reason");
     }
@@ -59,9 +63,17 @@ public class TouchqueApiException extends TouchqueException {
         return Json.integer(body, "attemptsLeft");
     }
 
-    /** Seconds to wait before retrying (429 / 423), from the body or the Retry-After header. */
+    /** Seconds to wait before retrying (429 / 423, 503 {@code risk_unavailable}), from the body or the Retry-After header. */
     public Integer retryAfter() {
         return Json.integer(body, "retryAfter");
+    }
+
+    /**
+     * Whether the same call can succeed when tried again later: true only for
+     * {@link TouchqueRiskUnavailableException} (503 {@code risk_unavailable}).
+     */
+    public boolean retryable() {
+        return false;
     }
 
     /**

@@ -2,6 +2,7 @@ package com.touchque.resources;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.touchque.SecurityChanges;
 import com.touchque.internal.Json;
 import com.touchque.internal.TouchqueHttp;
 import java.util.Map;
@@ -77,10 +78,105 @@ public final class WebAuthn {
         return http.post("/webauthn/authenticate/primary/options", Json.put(Json.object(), "externalUsername", externalUsername));
     }
 
-    /** Passwordless sign-in, step 2. On success {@code requestId} is a CONFIRMED request; with {@code requiresStepUp} start the normal push flow instead. */
+    /**
+     * Passwordless sign-in, step 2. On success {@code requestId} is a CONFIRMED request; with
+     * {@code requiresStepUp} start the normal push flow instead. {@link #primaryVerify(PrimaryVerifyOptions)}
+     * also sends the end user and the page's evidence.
+     */
     public JsonNode primaryVerify(String attemptId, JsonNode response) {
-        ObjectNode body = Json.object().put("attemptId", attemptId);
-        body.set("response", response.deepCopy());
+        return primaryVerify(new PrimaryVerifyOptions(attemptId, response));
+    }
+
+    /** Every field of {@code POST /webauthn/authenticate/primary/verify}. */
+    public static final class PrimaryVerifyOptions {
+        private final String attemptId;
+        private final JsonNode response;
+        private String clientIp;
+        private String userAgent;
+        private String deviceRiskRequestId;
+        private String deviceRisk;
+        private String clientSignals;
+        private SecurityChanges securityChanges;
+        private Map<String, Object> context;
+
+        /**
+         * @param attemptId {@link #primaryOptions}' {@code attemptId}
+         * @param response  the AuthenticationResponseJSON {@code navigator.credentials.get()} returned
+         */
+        public PrimaryVerifyOptions(String attemptId, JsonNode response) {
+            this.attemptId = attemptId;
+            this.response = response;
+        }
+
+        /** The end user's IP: the risk engine and your country and access rules read it. */
+        public PrimaryVerifyOptions clientIp(String v) {
+            this.clientIp = v;
+            return this;
+        }
+
+        /** The end user's User-Agent, for the risk engine. */
+        public PrimaryVerifyOptions userAgent(String v) {
+            this.userAgent = v;
+            return this;
+        }
+
+        /**
+         * The page's Device risk identification as it came, as {@link LoginRequestOptions#deviceRiskRequestId(String)}
+         * takes it: sent whenever it is not null, {@code ""} included, cut to 64 characters.
+         */
+        public PrimaryVerifyOptions deviceRiskRequestId(String v) {
+            this.deviceRiskRequestId = v;
+            return this;
+        }
+
+        /** The page's device report from {@code @touchque/web}, passed through untouched. */
+        public PrimaryVerifyOptions deviceRisk(String v) {
+            this.deviceRisk = v;
+            return this;
+        }
+
+        /** The end user's page check from {@code @touchque/web}, passed through untouched. */
+        public PrimaryVerifyOptions clientSignals(String v) {
+            this.clientSignals = v;
+            return this;
+        }
+
+        /** When the user's sign-in security last changed in your system. */
+        public PrimaryVerifyOptions securityChanges(SecurityChanges v) {
+            this.securityChanges = v;
+            return this;
+        }
+
+        /** For your Touchque Actions only ({@code event.context}); never shown on the phone. */
+        public PrimaryVerifyOptions context(Map<String, Object> v) {
+            this.context = v;
+            return this;
+        }
+    }
+
+    /**
+     * Passwordless sign-in, step 2, with the end user's {@code clientIp} and {@code userAgent} and
+     * what the page sent, as you would pass them to {@code login().request()}. On success
+     * {@code requestId} is a CONFIRMED request. With {@code requiresStepUp}, start the normal push flow
+     * with the answer's {@code correlationId} as its {@code parentCorrelationId}. The answer has
+     * {@code riskLevel} next to {@code riskScore} (a capped sum of the risk flags' weights, not a
+     * probability: compare riskLevel), {@code caseCode} and {@code reasons}. A 503
+     * {@code risk_unavailable} throws {@link com.touchque.TouchqueRiskUnavailableException}.
+     *
+     * <pre>{@code
+     * JsonNode r = tq.webauthn().primaryVerify(new WebAuthn.PrimaryVerifyOptions(attemptId, response).clientIp(ip).userAgent(ua));
+     * if (r.path("requiresStepUp").asBoolean()) {
+     *     tq.login().request(new LoginRequestOptions(r.path("externalUsername").asText())
+     *             .parentCorrelationId(r.path("correlationId").asText(null)));
+     * }
+     * }</pre>
+     */
+    public JsonNode primaryVerify(PrimaryVerifyOptions o) {
+        ObjectNode body = Json.object().put("attemptId", o.attemptId);
+        body.set("response", o.response.deepCopy());
+        Json.put(body, "clientIp", o.clientIp);
+        Json.put(body, "userAgent", o.userAgent);
+        RiskEvidence.addTo(body, o.deviceRiskRequestId, o.deviceRisk, o.clientSignals, o.securityChanges, o.context);
         return http.post("/webauthn/authenticate/primary/verify", body);
     }
 

@@ -14,6 +14,9 @@ public final class StartOptions {
     String browserProof;
     Map<String, Object> context;
     boolean enroll = true;
+    String deviceRiskRequestId;
+    String parentCorrelationId;
+    boolean passkeyCapable;
 
     /** @param user the user in YOUR system */
     public StartOptions(String user) {
@@ -51,6 +54,28 @@ public final class StartOptions {
     /** For your Touchque Actions only ({@code event.context}). */
     public StartOptions context(Map<String, Object> v) {
         this.context = v;
+        return this;
+    }
+
+    /**
+     * The page's Device risk identification, as it came ({@code touchque_request_id} or
+     * {@code X-Touchque-Device}): sent whenever it is not null, {@code ""} included (the page should
+     * have carried one and did not), cut to 64 characters.
+     */
+    public StartOptions deviceRiskRequestId(String v) {
+        this.deviceRiskRequestId = v;
+        return this;
+    }
+
+    /** The silent check (or passkey step-up) this push follows: its {@code correlationId}. */
+    public StartOptions parentCorrelationId(String v) {
+        this.parentCorrelationId = v;
+        return this;
+    }
+
+    /** Your page can run the passkey step ({@code passkey_required}) for this request; sent only when true. */
+    public StartOptions passkeyCapable(boolean v) {
+        this.passkeyCapable = v;
         return this;
     }
 

@@ -96,6 +96,21 @@ class StarterTest {
     }
 
     @Test
+    void requireTouchqueForwardsTheDeviceRiskHeaderNeverTheBody() throws Exception {
+        Map<String, Object> withField = Map.of("amount", "250 EUR", "touchque_request_id", "body-1");
+        assertEquals(202, send("POST", "/transfer", withField, Map.of("X-Touchque-Device", "hdr-1")).statusCode());
+        assertEquals(202, send("POST", "/transfer", withField, Map.of()).statusCode());
+        List<JsonNode> pushes = new ArrayList<>();
+        for (JsonNode c : API.get("/__test/calls")) {
+            if ("/login/request".equals(c.path("path").asText())) pushes.add(c.get("body"));
+        }
+        assertEquals(2, pushes.size());
+        assertEquals("hdr-1", pushes.get(0).path("deviceRiskRequestId").asText());
+        // The body belongs to the controller: without the header nothing is sent, and passkeyCapable only when set.
+        assertTrue(!pushes.get(1).has("deviceRiskRequestId") && !pushes.get(0).has("passkeyCapable"), pushes.toString());
+    }
+
+    @Test
     void errorBodyKeepsTheAppsErrorShapeForRefusalsOnly() throws Exception {
         // The bean's object, with the step under "touchque" (no token): 401 without a signed-in user.
         HttpResponse<String> anonymous = send("POST", "/account", Map.of(), Map.of());

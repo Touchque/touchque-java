@@ -26,6 +26,8 @@ public final class LoginRequestOptions {
     private String clientSignals;
     private String deviceRisk;
     private String deviceRiskRequestId;
+    private String parentCorrelationId;
+    private boolean passkeyCapable;
     private String qrPairing;
     private ObjectNode reply;
     private List<LoginDetail> details;
@@ -109,11 +111,36 @@ public final class LoginRequestOptions {
     }
 
     /**
-     * The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
-     * Preferred over {@link #deviceRisk(String)}; for this account only.
+     * The Touchque Device Risk identification (from the Device Risk SDK's tag: its
+     * {@code touchque_request_id} form field or the {@code X-Touchque-Device} header, or its identify
+     * call), as it came; optional. Preferred over {@link #deviceRisk(String)}; for this account only.
+     * Sent whenever it is not null, {@code ""} included (the page runs the tag and carried no
+     * identification: device_identification_missing, measured only), cut to 64 characters. Leave it
+     * null on pages without the tag.
      */
     public LoginRequestOptions deviceRiskRequestId(String v) {
         this.deviceRiskRequestId = v;
+        return this;
+    }
+
+    /**
+     * The sign-in this request belongs to: the {@code correlationId} of the {@code risk.check} (or of
+     * the passkey sign-in step-up) that came before it for the same user, within 10 minutes. Touchque's
+     * risk engine then reads them as one sign-in; any other value is ignored. Sent when not empty.
+     */
+    public LoginRequestOptions parentCorrelationId(String v) {
+        this.parentCorrelationId = v;
+        return this;
+    }
+
+    /**
+     * Your page can run a passkey ceremony for this request ({@code @touchque/web}
+     * {@code passkeys.approveLogin}). When Touchque's risk check asks for a phishing-resistant approval
+     * and the user has a passkey, the request then waits for the passkey ({@code requiresPasskey})
+     * instead of a push. Sent only when true.
+     */
+    public LoginRequestOptions passkeyCapable(boolean v) {
+        this.passkeyCapable = v;
         return this;
     }
 
@@ -237,7 +264,9 @@ public final class LoginRequestOptions {
         Json.put(body, "qrPairing", qrPairing);
         if (reply != null) body.set("reply", reply.deepCopy());
         Json.put(body, "deviceRisk", deviceRisk);
-        Json.put(body, "deviceRiskRequestId", deviceRiskRequestId);
+        RiskEvidence.putDeviceRiskRequestId(body, deviceRiskRequestId);
+        Json.put(body, "parentCorrelationId", parentCorrelationId);
+        if (passkeyCapable) body.put("passkeyCapable", true);
         if (details != null && !details.isEmpty()) body.set("details", detailsJson(details));
         Json.put(body, "browserProof", browserProof);
         if (context != null && !context.isEmpty()) body.set("context", Json.toNode(context));

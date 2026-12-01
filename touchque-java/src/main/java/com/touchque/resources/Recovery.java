@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.touchque.LoginDetail;
+import com.touchque.SecurityChanges;
 import com.touchque.TouchqueConfigException;
 import com.touchque.internal.Json;
 import com.touchque.internal.TouchqueHttp;
@@ -65,6 +66,11 @@ public final class Recovery {
         private Integer coolOffMinutes;
         private List<LoginDetail> details;
         private List<LoginDetail> noticeDetails;
+        private String deviceRiskRequestId;
+        private String deviceRisk;
+        private String clientSignals;
+        private SecurityChanges securityChanges;
+        private Map<String, Object> context;
 
         public StartOptions(String externalUsername) {
             this.externalUsername = externalUsername;
@@ -114,12 +120,49 @@ public final class Recovery {
             this.noticeDetails = v;
             return this;
         }
+
+        /**
+         * The reset page's Device risk identification as it came, as {@link LoginRequestOptions#deviceRiskRequestId(String)}
+         * takes it: sent whenever it is not null, {@code ""} included, cut to 64 characters.
+         */
+        public StartOptions deviceRiskRequestId(String v) {
+            this.deviceRiskRequestId = v;
+            return this;
+        }
+
+        /** The page's device report from {@code @touchque/web}, passed through untouched. */
+        public StartOptions deviceRisk(String v) {
+            this.deviceRisk = v;
+            return this;
+        }
+
+        /** The end user's page check from {@code @touchque/web}, passed through untouched. */
+        public StartOptions clientSignals(String v) {
+            this.clientSignals = v;
+            return this;
+        }
+
+        /** When the user's sign-in security last changed in your system. */
+        public StartOptions securityChanges(SecurityChanges v) {
+            this.securityChanges = v;
+            return this;
+        }
+
+        /** For your Touchque Actions only ({@code event.context}); never shown on the phone. */
+        public StartOptions context(Map<String, Object> v) {
+            this.context = v;
+            return this;
+        }
     }
 
     /**
      * Starts moving the user to a new phone. Call it only after the first factor. Throws
      * {@link com.touchque.TouchqueApiException} with code not_enough_vouchers, recovery_in_progress,
-     * blocked, frozen or rate_limited.
+     * blocked ({@code reason()} {@code risk} or {@code action}), frozen or rate_limited, and
+     * {@link com.touchque.TouchqueRiskUnavailableException} (503 risk_unavailable) when the risk check
+     * could not answer and your workspace refuses then. Pass what the reset page sent
+     * ({@code deviceRiskRequestId}, {@code clientSignals}…) as you would to {@code login().request()};
+     * the answer has {@code caseCode} and {@code riskLevel}.
      */
     public JsonNode start(StartOptions o) {
         require("start", "the user (externalUsername)", o.externalUsername);
@@ -135,6 +178,7 @@ public final class Recovery {
         Json.put(body, "coolOffMinutes", o.coolOffMinutes);
         if (o.details != null && !o.details.isEmpty()) body.set("details", LoginRequestOptions.detailsJson(o.details));
         if (o.noticeDetails != null && !o.noticeDetails.isEmpty()) body.set("noticeDetails", LoginRequestOptions.detailsJson(o.noticeDetails));
+        RiskEvidence.addTo(body, o.deviceRiskRequestId, o.deviceRisk, o.clientSignals, o.securityChanges, o.context);
         return http.post("/recovery/start", body);
     }
 

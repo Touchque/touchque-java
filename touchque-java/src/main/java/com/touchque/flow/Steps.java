@@ -40,13 +40,19 @@ public final class Steps {
     private Steps() {
     }
 
+    /**
+     * Starts an approval for {@code action}; never waits. Throws {@link com.touchque.TouchqueRiskUnavailableException}
+     * ({@code retryable()}, {@code retryAfter()}, {@code caseCode()}) when the risk check gave no verdict and the workspace
+     * refuses then; the guards answer it as 503 {@code unavailable} with {@code retryAfter}.
+     */
     public static Step start(TouchqueClient client, String action, StartOptions o) {
         if (o.user == null || o.user.isEmpty()) throw new TouchqueConfigException("start() needs the user id");
         List<LoginDetail> norm = Details.normalize(o.details);
         List<LoginDetail> details = norm.isEmpty() ? null : norm;
         try {
             Login.RequestResult res = client.login().request(new LoginRequestOptions(o.user).type(action).referenceId(o.referenceId)
-                    .clientIp(o.ip).userAgent(o.userAgent).details(details).browserProof(o.browserProof).context(o.context));
+                    .clientIp(o.ip).userAgent(o.userAgent).details(details).browserProof(o.browserProof).context(o.context)
+                    .deviceRiskRequestId(o.deviceRiskRequestId).parentCorrelationId(o.parentCorrelationId).passkeyCapable(o.passkeyCapable));
             List<RiskReason> reasons = null;
             if (res.reasons() != null && !res.reasons().isEmpty()) {
                 reasons = new ArrayList<>();

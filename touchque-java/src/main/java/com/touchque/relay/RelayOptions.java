@@ -21,6 +21,8 @@ public final class RelayOptions<T> {
     Function<T, List<LoginDetail>> getDetails;
     AuthenticatedCallback<T> onAuthenticated;
     Guard.SilentSignIn silentSignIn;
+    Function<T, String> deviceRisk;
+    boolean deviceRiskRequired;
 
     /** @param getUserId the signed-in user, for the routes that need one (enrollment, passkey management) */
     public RelayOptions(Function<T, String> getUserId) {
@@ -74,6 +76,29 @@ public final class RelayOptions<T> {
      */
     public RelayOptions<T> silentSignIn(Guard.SilentSignIn v) {
         this.silentSignIn = v;
+        return this;
+    }
+
+    /**
+     * The page's Device risk identification, forwarded by POST /login (the push and the silent
+     * check), POST /passkey/authenticate/verify and passkey registration. Null (default): the JSON
+     * body's {@code touchque_request_id}, then the {@code X-Touchque-Device} header
+     * ({@code @touchque/web} sends it). A function is your own source; one that returns null
+     * forwards nothing (unless {@link #deviceRiskRequired}), so {@code r -> null} turns it off. The
+     * offline routes need none: Touchque links the push's. POST /login also says
+     * {@code passkeyCapable}: this handler's /passkey/login routes run the passkey step.
+     */
+    public RelayOptions<T> deviceRisk(Function<T, String> v) {
+        this.deviceRisk = v;
+        return this;
+    }
+
+    /**
+     * Your sign-in pages always carry the Device risk tag, so a request without the identification
+     * is sent as {@code ""} ({@code device_identification_missing}, measured only). Default false.
+     */
+    public RelayOptions<T> deviceRiskRequired(boolean v) {
+        this.deviceRiskRequired = v;
         return this;
     }
 }

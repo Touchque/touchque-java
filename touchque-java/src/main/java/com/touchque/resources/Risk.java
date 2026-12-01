@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Silent sign-ins: ask Touchque's risk engine whether a sign-in needs the phone at all, and manage
@@ -19,6 +20,8 @@ import java.util.Set;
  */
 public final class Risk {
     private static final Set<String> ASSURANCE_LEVELS = Set.of("high", "normal", "low");
+    /** A correlation id Touchque accepts back as {@code parentCorrelationId}. */
+    private static final Pattern CORRELATION_ID = Pattern.compile("^[A-Za-z0-9._:-]{8,128}$");
     private final TouchqueHttp http;
 
     /** Internal: use {@code tq.risk()}. */
@@ -80,8 +83,11 @@ public final class Risk {
         }
 
         /**
-         * The Touchque Device Risk identification (from the Device Risk SDK's tag or identify call); optional.
-         * Preferred over {@link #deviceRisk(String)}; for this account only.
+         * The Touchque Device Risk identification (from the Device Risk SDK's tag: its
+         * {@code touchque_request_id} form field or the {@code X-Touchque-Device} header, or its identify
+         * call), as it came; optional. Preferred over {@link #deviceRisk(String)}; for this account only.
+         * Sent whenever it is not null, {@code ""} included (the page runs the tag and carried none), cut
+         * to 64 characters.
          */
         public CheckOptions deviceRiskRequestId(String v) {
             this.deviceRiskRequestId = v;
@@ -106,12 +112,24 @@ public final class Risk {
      * Reasons when silent: known_browser, recent_approval, same_phone, familiar_network,
      * no_risk_signal; when asked: no_browser_key, new_browser, approval_too_old, critical_action,
      * risk_signal, silent_mode_shadow… {@code assurance}: high, normal or low. {@code silentMode}
-     * {@code shadow}: silent sign-ins are only measured, so prompt is always true.
+     * {@code shadow}: silent sign-ins are only measured, so prompt is always true. {@code correlationId}:
+     * this check's id; when it asks, pass it as {@code parentCorrelationId} on the login request that
+     * follows for the same user (within 10 minutes) and Touchque reads both as one sign-in (null from
+     * older servers).
      */
-    public record CheckResult(boolean prompt, List<RiskReason> reasons, String assurance, String silentMode, String caseCode) {
+    public record CheckResult(boolean prompt, List<RiskReason> reasons, String assurance, String silentMode, String caseCode,
+                              String correlationId) {
+        /** The answer without {@code correlationId} (null), as before it was added. */
+        public CheckResult(boolean prompt, List<RiskReason> reasons, String assurance, String silentMode, String caseCode) {
+            this(prompt, reasons, assurance, silentMode, caseCode, null);
+        }
     }
 
-    /** Should this sign-in ask the phone? Skip the push only when {@code prompt} is false; on any error, ask as usual. */
+    /**
+     * Should this sign-in ask the phone? Skip the push only when {@code prompt} is false; on any error,
+     * ask as usual. The push that follows is the same sign-in: pass the check's {@code correlationId}
+     * as its {@link LoginRequestOptions#parentCorrelationId(String)}.
+     */
     public CheckResult check(CheckOptions o) {
         if (o.externalUsername == null || o.externalUsername.isEmpty()) throw new TouchqueConfigException("risk.check() needs the user (externalUsername)");
         if (o.maxAgeSeconds != null && o.maxAgeSeconds < 0) throw new TouchqueConfigException("risk.check(): maxAgeSeconds must be >= 0 (0 = always ask)");
@@ -122,7 +140,7 @@ public final class Risk {
         Json.put(body, "browserProof", o.browserProof);
         Json.put(body, "clientSignals", o.clientSignals);
         Json.put(body, "deviceRisk", o.deviceRisk);
-        Json.put(body, "deviceRiskRequestId", o.deviceRiskRequestId);
+        RiskEvidence.putDeviceRiskRequestId(body, o.deviceRiskRequestId);
         Json.put(body, "maxAgeSeconds", o.maxAgeSeconds);
         if (o.context != null && !o.context.isEmpty()) body.set("context", Json.toNode(o.context));
         return parseCheck(http.post("/risk/check", body));
@@ -131,7 +149,8 @@ public final class Risk {
     /**
      * Reads a {@code POST /risk/check} answer, failing closed: {@code prompt} is false ONLY when the
      * answer says exactly {@code prompt: false} (a boolean). Malformed reasons become empty, and an
-     * unknown or missing assurance is {@code normal}.
+     * unknown or missing assurance is {@code normal}. {@code correlationId} is kept only in the shape
+     * Touchque takes back (8-128 characters of A-Z, a-z, 0-9, ".", "_", ":", "-").
      */
     public static CheckResult parseCheck(JsonNode raw) {
         JsonNode body = raw instanceof ObjectNode ? raw : Json.object();
@@ -147,7 +166,12 @@ public final class Risk {
         }
         String assurance = Json.str(body, "assurance");
         return new CheckResult(prompt, reasons, assurance != null && ASSURANCE_LEVELS.contains(assurance) ? assurance : "normal",
-                "shadow".equals(Json.str(body, "silentMode")) ? "shadow" : "enforce", Json.str(body, "caseCode"));
+                "shadow".equals(Json.str(body, "silentMode")) ? "shadow" : "enforce", Json.str(body, "caseCode"),
+                correlationId(Json.str(body, "correlationId")));
+    }
+
+    private static String correlationId(String id) {
+        return id != null && CORRELATION_ID.matcher(id).matches() ? id : null;
     }
 
     /** The browsers Touchque knows for a user (for an "approved browsers" list in your settings page). */

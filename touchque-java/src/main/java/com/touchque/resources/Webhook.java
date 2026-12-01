@@ -178,6 +178,9 @@ public final class Webhook {
      * U+FFFD ({@link #verify(String, String, int)}). Touchque Login's requests to your user store
      * ({@code user_store.verify_password}, {@code user_store.get_user}, {@code user_store.ping}) are
      * signed the same way and checked here too.
+     * A login result carries {@code riskLevel}: how risky Touchque's risk engine found the request, in
+     * one word (see {@link com.touchque.RiskLevel}; absent from older servers). {@code riskScore} next
+     * to it is a capped sum of the risk flags' weights, not a probability: compare {@code riskLevel} instead.
      *
      * @param rawBody          the raw request body, exactly as received
      * @param signature        the {@code x-signature} header; null uses the {@code signature} field inside the body

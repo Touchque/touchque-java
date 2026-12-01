@@ -20,15 +20,15 @@ Maven:
 <dependency>
   <groupId>com.touchque</groupId>
   <artifactId>touchque-spring-boot-starter</artifactId>   <!-- Spring Boot (brings touchque-java) -->
-  <version>6.0.0</version>
+  <version>6.1.0</version>
 </dependency>
 ```
 
 Gradle:
 
 ```kotlin
-implementation("com.touchque:touchque-spring-boot-starter:6.0.0")   // Spring Boot
-implementation("com.touchque:touchque-java:6.0.0")                  // anything else
+implementation("com.touchque:touchque-spring-boot-starter:6.1.0")   // Spring Boot
+implementation("com.touchque:touchque-java:6.1.0")                  // anything else
 ```
 
 ## Setup
@@ -139,6 +139,20 @@ or from code:
 ```java
 tq.actionTypes().define("SEND_MONEY", "Send money", true);   // type, name, critical
 ```
+
+A category groups the action type statistics (dashboard → **Action types → Statistics**); a
+request still names only its type:
+
+```java
+JsonNode t = tq.actionTypes().define("SEND_MONEY", "Send money", null, true, null, "payment");
+ActionTypes.ActionType.of(t).category();   // "payment"
+```
+
+`category` is one of `ActionTypes.CATEGORIES` (`sign_in`, `payment`, `transfer`, `account`,
+`security`, `data_access`, `admin`, `other`; case does not matter, stored lower-case). Null
+keeps what the dashboard has, `""` clears it, and any other value is a `TouchqueApiException`
+(400 `invalid_request`, `body().get("field")` `"category"`). `ActionTypes.ActionType.of(json)` and
+`ActionType.listOf(tq.actionTypes().list())` read the answers; `category()` is null when it has none.
 
 The guard refuses what is not ready. A name that is not defined is a setup error
 (`TouchqueConfigException`, "Unknown action …"): the guard answers 500 with `reason: "misconfigured"`. A type
@@ -368,7 +382,84 @@ if (!risk.prompt()) signIn(user);   // a known browser, nothing new: no push
 
 Silent sign-ins fail closed: only an answer of exactly `prompt: false` skips the phone.
 `tq.risk().browsers(user)` lists a user's known browsers. `forgetBrowsers(user, null)` forgets
-them, for example after a password reset.
+them, for example after a password reset. Pass the check's `correlationId()` as
+`parentCorrelationId` on the push that follows (see below).
+
+## Risk level, Device risk and one sign-in across calls
+
+**`riskLevel` instead of a score.** Approvals and decisions say how risky Touchque's risk engine
+found them in one word (the `RiskLevel` constants): `low` (allowed without number matching),
+`medium` (number matching for a signal that is not a blind spot), `high` (a hard signal), `critical`
+(the engine refused it), `unknown` (the only friction is a blind spot, such as no usable address) or
+`unavailable` (no verdict). It is on `Login.RequestResult` and `Login.Status`, in the answers of the
+passkey sign-in, the offline QR and code and `recovery().start()`, and in the login-result webhooks
+(`riskLevel`). `riskScore`, where an answer still has it, is a capped sum of the risk flags' weights,
+not a probability: compare `riskLevel`. Older servers leave it null.
+
+**The page's Device risk identification.** With the Device risk tag on the page, the form carries
+`touchque_request_id`, or the request the `X-Touchque-Device` header. Pass it as it came to
+`deviceRiskRequestId` of `LoginRequestOptions`, `Risk.CheckOptions`, `Offline.ChallengeOptions`,
+`Offline.TotpOptions`, `WebAuthn.PrimaryVerifyOptions` and `Recovery.StartOptions`: it is sent
+whenever it is not null, `""` included (the page should have carried one and did not:
+`device_identification_missing`, measured only), and cut to 64 characters. Leave it null on pages
+without the tag. The offline QR and code, passkey sign-in and recovery also take `clientSignals`,
+`deviceRisk`, `securityChanges` and `context`, as `LoginRequestOptions` does, so your workspace's
+access rules and Actions see the same evidence on every channel; `WebAuthn.PrimaryVerifyOptions` and
+`Offline.TotpOptions` also send the end user's `clientIp` and `userAgent`.
+
+**One sign-in across calls.** `Risk.CheckResult.correlationId()` is the check's id, and the passkey
+sign-in answers `correlationId` when it asks for a step-up. Pass it as `parentCorrelationId` on the
+`login().request()` that follows for the same user, within 10 minutes: Touchque's risk engine then
+reads them as one sign-in (any other value is ignored). Set `passkeyCapable(true)` when your page can
+run a passkey ceremony for the request: when the risk check asks for a phishing-resistant approval and
+the user has a passkey, the request then waits for the passkey (`requiresPasskey`) instead of a push.
+`Offline.ChallengeOptions` and `Offline.TotpOptions` take it too: with it, such a QR or code is
+refused with `passkey_required` so your page asks for the passkey.
+
+```java
+String device = request.getParameter("touchque_request_id");
+if (device == null) device = request.getHeader("X-Touchque-Device");
+JsonNode passed = tq.webauthn().primaryVerify(new WebAuthn.PrimaryVerifyOptions(attemptId, response)
+        .clientIp(ip).userAgent(request.getHeader("User-Agent")).deviceRiskRequestId(device));
+if (passed.path("requiresStepUp").asBoolean()) {
+    Login.RequestResult sent = tq.login().request(new LoginRequestOptions(passed.path("externalUsername").asText())
+            .clientIp(ip).deviceRiskRequestId(device)
+            .parentCorrelationId(passed.path("correlationId").asText(null)).passkeyCapable(true));
+    // sent.riskLevel(), sent.caseCode(): "medium", "K7P-2QX"
+}
+```
+
+**The adapters do it for you.** The relay (`RelayHandler`, and the starter's relay routes) forwards
+the page's identification by itself: the JSON body's `touchque_request_id` (`Guard.DEVICE_RISK_FIELD`)
+first, then the `X-Touchque-Device` header (`Guard.DEVICE_HEADER`, sent by `@touchque/web`).
+`@RequireTouchque` reads the header only, so your controller still gets the body. A new attempt sends
+it on the push and on the silent check (polls send nothing), and the push after a silent check is
+linked to it. The relay says it can run the passkey step (`passkeyCapable`); set `passkeyCapable(true)`
+on `TouchqueGuardOptions` when your page runs it (`@touchque/web` with the relay mounted). Passkey
+sign-in forwards the identification, the address and the browser; the offline routes need none
+(Touchque links the push the QR follows). `RelayOptions` and `TouchqueGuardOptions` take
+`deviceRisk(Function)` (your own source; one that returns null forwards nothing) and
+`deviceRiskRequired(boolean)` (your pages always carry the tag: a request without the identification
+is sent as `""`, measured only). Calling `Guard.run` yourself: `Guard.Input.headers()` reads the
+header, and `deviceRisk(String)` and `passkeyCapable(boolean)` set them; `StartOptions` takes
+`deviceRiskRequestId`, `parentCorrelationId` and `passkeyCapable`.
+
+```java
+@Bean
+TouchqueGuardOptions sendMoney() {
+    return TouchqueGuardOptions.forAction("SEND_MONEY")
+        .deviceRisk(c -> c.argument(Transfer.class).touchqueRequestId()) // your own source: the form's field
+        .deviceRiskRequired(true) // these pages always carry the tag: a missing identification is sent as ""
+        .passkeyCapable(true);    // the page runs @touchque/web's passkey step (relay mounted)
+}
+```
+
+**When the risk check cannot answer.** Your workspace decides (App user policy, "When the risk check
+cannot answer"): ask with number matching (the default), refuse critical actions, or refuse. A
+refusal throws `TouchqueRiskUnavailableException` (a `TouchqueApiException`, 503
+`risk_unavailable`): `retryable()` is true, try again after its `retryAfter()` seconds (30 when the
+API names none), and show its `caseCode()` if it keeps happening. The silent check never refuses: it
+asks.
 
 ## Passkeys, offline codes, recovery, help desk
 
@@ -826,7 +917,8 @@ String payload = "approve".equals(purpose)
 
 | Exception (all unchecked) | When |
 | --- | --- |
-| `TouchqueApiException` | Touchque answered with an error: `status()`, `code()` (`device_not_linked`, `already_used`…), `caseCode()`, `retryAfter()`, `body()` |
+| `TouchqueApiException` | Touchque answered with an error: `status()`, `code()` (`device_not_linked`, `already_used`…), `reason()`, `caseCode()`, `retryAfter()`, `retryable()`, `body()` |
+| `TouchqueRiskUnavailableException` | a `TouchqueApiException`: 503 `risk_unavailable`, the risk check could not answer and your workspace refuses then; `retryable()` true, `retryAfter()` (30 when the API names none) |
 | `TouchqueNetworkException` | the request never reached Touchque (safe to retry) |
 | `TouchqueRejectedException`, `TouchqueTimeoutException`, `TouchquePasskeyRequiredException` | `verify` outcomes |
 | `TouchqueWebhookSignatureException`, `TouchqueWebhookReplayException` | webhooks |
@@ -834,6 +926,14 @@ String payload = "approve".equals(purpose)
 | `TouchqueConfigException` | a missing key, an unknown action type, a wrong argument |
 
 A feature your organization cannot use here throws a `TouchqueFeatureException` (still a `TouchqueApiException`, status 403) with `feature()` (`device_risk`, `ai_agents`…) and `featureReason()`: `TouchqueFeatureNotInPlanException`, `TouchqueFeatureReadOnlyException` or `TouchqueFeatureOffException` — not in its plan (an owner or admin adds it in the Touchque dashboard), being turned off (reads work for 14 days, changes are refused) or switched off on this Touchque deployment.
+
+Refusals to branch on are the `TouchqueErrorCodes` constants (`code()`; `reason()` says by what):
+`risk_unavailable` (503, above), `phone_not_attested` (403: your workspace accepts only an attested
+phone here), `passkey_required` (403, reason `action`: one of your Touchque Actions, or `risk`: the
+risk check), `blocked` (403, reason `action`, `risk`, `geo_policy`, `access_policy`…) and
+`requested_by_not_allowed` (400: a platform-only field this SDK never sends). `offline().verify()` and
+`offline().verifyTotp()` return the 403 ones as `{approved: false, reason, detail, caseCode}` with the
+code as `reason` and what lay behind it as `detail`, except `risk_unavailable`, which throws.
 
 **"Why?" case codes.** Refusals and pushes carry a 6-character case code (`K7P-2QX`). Show it to
 the user ("Tell your support team: K7P-2QX"). Your team opens the whole decision by that code in

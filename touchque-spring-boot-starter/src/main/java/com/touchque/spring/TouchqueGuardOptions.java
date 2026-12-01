@@ -26,6 +26,9 @@ public final class TouchqueGuardOptions {
     private Guard.SilentSignIn silentSignIn;
     private boolean enroll = true;
     private TouchqueErrorBody errorBody;
+    private Function<TouchqueGuardContext, String> deviceRisk;
+    private boolean deviceRiskRequired;
+    private boolean passkeyCapable;
 
     private TouchqueGuardOptions(String action) {
         this.action = action;
@@ -81,6 +84,38 @@ public final class TouchqueGuardOptions {
         return this;
     }
 
+    /**
+     * The page's Device risk identification. Null (default): the {@code X-Touchque-Device} header
+     * ({@code @touchque/web} sends it), forwarded as it came on a new attempt (the push and the
+     * silent check). The body is never read here; to forward a form's or JSON body's
+     * {@code touchque_request_id}, return it from here (the context has the method's arguments,
+     * {@code @RequestBody} included). A function that returns null forwards nothing (unless
+     * {@link #deviceRiskRequired}), so {@code c -> null} turns it off.
+     */
+    public TouchqueGuardOptions deviceRisk(Function<TouchqueGuardContext, String> v) {
+        this.deviceRisk = v;
+        return this;
+    }
+
+    /**
+     * This route's pages always carry the Device risk tag, so a request without the identification
+     * is sent as {@code ""} ({@code device_identification_missing}, measured only). Default false.
+     */
+    public TouchqueGuardOptions deviceRiskRequired(boolean v) {
+        this.deviceRiskRequired = v;
+        return this;
+    }
+
+    /**
+     * Your page runs the passkey step ({@code @touchque/web} with the relay mounted, so
+     * {@code passkeys.approveLogin} works): when Touchque's risk check asks for a phishing-resistant
+     * approval and the user has a passkey, the step is the passkey instead of a push. Default false.
+     */
+    public TouchqueGuardOptions passkeyCapable(boolean v) {
+        this.passkeyCapable = v;
+        return this;
+    }
+
     /** Your own body for this action's refusals (400 or more), instead of the {@link TouchqueErrorBody} bean's or the default one. */
     public TouchqueGuardOptions errorBody(TouchqueErrorBody v) {
         this.errorBody = v;
@@ -113,5 +148,17 @@ public final class TouchqueGuardOptions {
 
     TouchqueErrorBody errorBody() {
         return errorBody;
+    }
+
+    Function<TouchqueGuardContext, String> deviceRisk() {
+        return deviceRisk;
+    }
+
+    boolean deviceRiskRequired() {
+        return deviceRiskRequired;
+    }
+
+    boolean passkeyCapable() {
+        return passkeyCapable;
     }
 }

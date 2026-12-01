@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.touchque.LoginDetail;
+import com.touchque.SecurityChanges;
 import com.touchque.TouchqueApiException;
+import com.touchque.TouchqueErrorCodes;
 import com.touchque.internal.Json;
 import com.touchque.internal.TouchqueHttp;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +19,8 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -25,6 +29,11 @@ import javax.crypto.spec.PBEKeySpec;
 public final class Offline {
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int DEVICE_CODE_LENGTH = 10;
+    /**
+     * Refusals in the API's error shape ({@code {code, reason?}}): the code is the result's
+     * {@code reason}, and the API's reason ({@code action}, {@code risk}) its {@code detail}.
+     */
+    private static final Set<String> REFUSAL_CODES = Set.of(TouchqueErrorCodes.PASSKEY_REQUIRED, TouchqueErrorCodes.PHONE_NOT_ATTESTED, TouchqueErrorCodes.BLOCKED);
     private static final DateTimeFormatter UTC_MILLIS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC);
     private final TouchqueHttp http;
 
@@ -46,6 +55,12 @@ public final class Offline {
         private boolean requireNumberMatch;
         private String qrFormat;
         private boolean includeQrTerminal;
+        private String deviceRiskRequestId;
+        private String deviceRisk;
+        private String clientSignals;
+        private SecurityChanges securityChanges;
+        private Map<String, Object> context;
+        private boolean passkeyCapable;
 
         public ChallengeOptions(String externalUsername) {
             this.externalUsername = externalUsername;
@@ -110,6 +125,134 @@ public final class Offline {
             this.includeQrTerminal = v;
             return this;
         }
+
+        /**
+         * The page's Device risk identification as it came, as {@link LoginRequestOptions#deviceRiskRequestId(String)}
+         * takes it: sent whenever it is not null, {@code ""} included, cut to 64 characters.
+         */
+        public ChallengeOptions deviceRiskRequestId(String v) {
+            this.deviceRiskRequestId = v;
+            return this;
+        }
+
+        /** The page's device report from {@code @touchque/web}, passed through untouched. */
+        public ChallengeOptions deviceRisk(String v) {
+            this.deviceRisk = v;
+            return this;
+        }
+
+        /** The end user's page check from {@code @touchque/web}, passed through untouched. */
+        public ChallengeOptions clientSignals(String v) {
+            this.clientSignals = v;
+            return this;
+        }
+
+        /** When the user's sign-in security last changed in your system. */
+        public ChallengeOptions securityChanges(SecurityChanges v) {
+            this.securityChanges = v;
+            return this;
+        }
+
+        /** For your Touchque Actions only ({@code event.context}); never shown on the phone. */
+        public ChallengeOptions context(Map<String, Object> v) {
+            this.context = v;
+            return this;
+        }
+
+        /**
+         * Your page can run a passkey ceremony for this sign-in: when Touchque's risk check asks for a
+         * phishing-resistant approval the QR is refused with {@code passkey_required} and your page asks
+         * for the passkey; without it, the QR keeps its number matching. Sent only when true.
+         */
+        public ChallengeOptions passkeyCapable(boolean v) {
+            this.passkeyCapable = v;
+            return this;
+        }
+    }
+
+    /** What {@link #verifyTotp(TotpOptions)} checks: every field of {@code POST /offline/totp/verify}. */
+    public static final class TotpOptions {
+        private final String externalUsername;
+        private final String code;
+        private String type = "LOGIN";
+        private String clientIp;
+        private String userAgent;
+        private String requestId;
+        private String deviceRiskRequestId;
+        private String deviceRisk;
+        private String clientSignals;
+        private SecurityChanges securityChanges;
+        private Map<String, Object> context;
+        private boolean passkeyCapable;
+
+        /** @param code the code the user typed */
+        public TotpOptions(String externalUsername, String code) {
+            this.externalUsername = externalUsername;
+            this.code = code;
+        }
+
+        /** The action the code is for (default {@code LOGIN}); critical actions are refused. */
+        public TotpOptions type(String v) {
+            this.type = v;
+            return this;
+        }
+
+        /** The end user's IP. */
+        public TotpOptions clientIp(String v) {
+            this.clientIp = v;
+            return this;
+        }
+
+        /** The end user's User-Agent, for the risk engine. */
+        public TotpOptions userAgent(String v) {
+            this.userAgent = v;
+            return this;
+        }
+
+        /** The push this sign-in belongs to: a code is refused (request_rejected) once the phone rejected it. */
+        public TotpOptions requestId(String v) {
+            this.requestId = v;
+            return this;
+        }
+
+        /**
+         * The page's Device risk identification as it came, as {@link LoginRequestOptions#deviceRiskRequestId(String)}
+         * takes it: sent whenever it is not null, {@code ""} included, cut to 64 characters.
+         */
+        public TotpOptions deviceRiskRequestId(String v) {
+            this.deviceRiskRequestId = v;
+            return this;
+        }
+
+        /** The page's device report from {@code @touchque/web}, passed through untouched. */
+        public TotpOptions deviceRisk(String v) {
+            this.deviceRisk = v;
+            return this;
+        }
+
+        /** The end user's page check from {@code @touchque/web}, passed through untouched. */
+        public TotpOptions clientSignals(String v) {
+            this.clientSignals = v;
+            return this;
+        }
+
+        /** When the user's sign-in security last changed in your system. */
+        public TotpOptions securityChanges(SecurityChanges v) {
+            this.securityChanges = v;
+            return this;
+        }
+
+        /** For your Touchque Actions only ({@code event.context}); never shown on the phone. */
+        public TotpOptions context(Map<String, Object> v) {
+            this.context = v;
+            return this;
+        }
+
+        /** Your page can run a passkey ceremony for this sign-in (see {@link ChallengeOptions#passkeyCapable(boolean)}). Sent only when true. */
+        public TotpOptions passkeyCapable(boolean v) {
+            this.passkeyCapable = v;
+            return this;
+        }
     }
 
     /**
@@ -119,6 +262,14 @@ public final class Offline {
      * {@link ChallengeOptions#includeQrTerminal(boolean)} it has {@code qrTerminal}: the QR drawn
      * with Unicode half blocks (lines separated by "\n"), ready to print in a terminal (null when
      * it could not be drawn).
+     *
+     * <p>The QR is a sign-in like a push: pass what the page sent ({@code deviceRiskRequestId},
+     * {@code clientSignals}, {@code deviceRisk}) and your {@code securityChanges} and {@code context} as
+     * you would to {@code login().request()}; the answer has {@code caseCode}, {@code reasons} and
+     * {@code riskLevel}. Refusals throw {@link TouchqueApiException}: 403 {@code passkey_required}
+     * ({@code reason()} {@code action} or {@code risk}), {@code phone_not_attested} or {@code blocked}
+     * ({@code reason()} {@code action}), and 503 {@code risk_unavailable}
+     * ({@link com.touchque.TouchqueRiskUnavailableException}).
      */
     public JsonNode challenge(ChallengeOptions o) {
         ObjectNode body = Json.object().put("externalUsername", o.externalUsername).put("type", o.type == null || o.type.isEmpty() ? "LOGIN" : o.type);
@@ -131,13 +282,19 @@ public final class Offline {
         if (o.requireNumberMatch) body.put("requireNumberMatch", true);
         Json.put(body, "qrFormat", o.qrFormat);
         if (o.includeQrTerminal) body.put("includeQrTerminal", true);
+        RiskEvidence.addTo(body, o.deviceRiskRequestId, o.deviceRisk, o.clientSignals, o.securityChanges, o.context);
+        if (o.passkeyCapable) body.put("passkeyCapable", true);
         return http.post("/offline/challenge", body);
     }
 
     /**
      * Verifies the 7-character code the phone shows. Never throws for a wrong, expired or used
      * code: check {@code approved}; {@code reason} is invalid_code, locked, expired, used,
-     * unknown_challenge, request_rejected, too_many_failures or device_not_enrolled.
+     * unknown_challenge, request_rejected, too_many_failures, device_not_enrolled, passkey_required,
+     * phone_not_attested or blocked. For the last three, {@code detail} says what lay behind it when the
+     * API names it ({@code action}: one of your Touchque Actions, {@code risk}: the risk check) and
+     * {@code caseCode} is the refusal's case code. A 503 {@code risk_unavailable} throws
+     * {@link com.touchque.TouchqueRiskUnavailableException}, never a result.
      */
     public JsonNode verify(String challengeId, String code) {
         return notApprovedAsResult(() -> http.post("/offline/verify", Json.object().put("challengeId", challengeId).put("code", code)));
@@ -149,9 +306,25 @@ public final class Offline {
      * the phone rejected it.
      */
     public JsonNode verifyTotp(String externalUsername, String code, String type, String clientIp, String requestId) {
-        ObjectNode body = Json.object().put("externalUsername", externalUsername).put("code", code).put("type", type == null ? "LOGIN" : type);
-        Json.put(body, "clientIp", clientIp);
-        Json.put(body, "requestId", requestId);
+        return verifyTotp(new TotpOptions(externalUsername, code).type(type).clientIp(clientIp).requestId(requestId));
+    }
+
+    /**
+     * Verifies the rolling time-based code with every option. Like {@link #challenge}, it takes the
+     * end user's {@code userAgent}, the page's evidence ({@code deviceRiskRequestId},
+     * {@code clientSignals}…) and {@code passkeyCapable}, and answers {@code caseCode}, {@code reasons}
+     * and {@code riskLevel}. A refusal is {@code {approved: false, reason, detail?, caseCode?}}
+     * ({@code passkey_required} with detail {@code action} or {@code risk}, {@code phone_not_attested},
+     * {@code blocked}); a 503 {@code risk_unavailable} throws
+     * {@link com.touchque.TouchqueRiskUnavailableException}.
+     */
+    public JsonNode verifyTotp(TotpOptions o) {
+        ObjectNode body = Json.object().put("externalUsername", o.externalUsername).put("code", o.code).put("type", o.type == null ? "LOGIN" : o.type);
+        Json.put(body, "clientIp", o.clientIp);
+        Json.put(body, "userAgent", o.userAgent);
+        Json.put(body, "requestId", o.requestId);
+        RiskEvidence.addTo(body, o.deviceRiskRequestId, o.deviceRisk, o.clientSignals, o.securityChanges, o.context);
+        if (o.passkeyCapable) body.put("passkeyCapable", true);
         return notApprovedAsResult(() -> http.post("/offline/totp/verify", body));
     }
 
@@ -372,9 +545,20 @@ public final class Offline {
         } catch (TouchqueApiException e) {
             if (e.status() >= 500) throw e;
             ObjectNode out = Json.object().put("approved", false);
-            String reason = e.reason() != null ? e.reason() : e.code() != null ? e.code() : e.error();
-            Json.put(out, "reason", reason);
+            if (e.code() != null && REFUSAL_CODES.contains(e.code())) {
+                // A refusal in the API's {code, reason} shape: the code is the reason, and the API's
+                // reason ("action", "risk") says what lay behind it.
+                out.put("reason", e.code());
+                if (e.reason() != null && !e.reason().equals(e.code())) Json.put(out, "detail", e.reason());
+            } else {
+                String reason = e.reason() != null ? e.reason() : e.code() != null ? e.code() : e.error();
+                Json.put(out, "reason", reason);
+            }
+            // POST /offline/totp/verify names what refused the code in blockedBy.
+            String blockedBy = Json.str(e.body(), "blockedBy");
+            if (blockedBy != null && !blockedBy.isEmpty()) out.put("detail", blockedBy);
             Json.put(out, "attemptsLeft", e.attemptsLeft());
+            Json.put(out, "caseCode", e.caseCode());
             return out;
         }
     }

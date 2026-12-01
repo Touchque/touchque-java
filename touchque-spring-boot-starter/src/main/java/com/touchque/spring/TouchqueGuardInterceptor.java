@@ -86,7 +86,10 @@ final class TouchqueGuardInterceptor implements MethodInterceptor {
                 .userAgent(request.getHeader("User-Agent"))
                 .enroll(o.enroll())
                 .silentSignIn(o.silentSignIn())
-                .context(o.context() != null ? o.context().apply(context) : null);
+                .context(o.context() != null ? o.context().apply(context) : null)
+                // Header only (or the app's own source): the body belongs to the controller.
+                .deviceRisk(Guard.deviceRiskInput(context, o.deviceRisk(), o.deviceRiskRequired(), null, request.getHeader(Guard.DEVICE_HEADER)))
+                .passkeyCapable(o.passkeyCapable());
         TouchqueClient tq = client();
         Guard.Result result = tq == null ? Guard.withoutClient(input) : Guard.run(tq, input);
         if (result.approved() == null) throw new TouchqueStepException(result, response(result, o, tq));

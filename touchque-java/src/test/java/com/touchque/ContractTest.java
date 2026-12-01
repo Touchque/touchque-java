@@ -199,6 +199,56 @@ class ContractTest {
     }
 
     @Test
+    void actionTypesCategory() {
+        TouchqueClient tq = api.client();
+        assertEquals(List.of("sign_in", "payment", "transfer", "account", "security", "data_access", "admin", "other"), ActionTypes.CATEGORIES);
+
+        // Sent as given; the API stores it lower-case and returns it.
+        JsonNode set = tq.actionTypes().define("PAYOUT", "Payout", null, true, null, "Payment");
+        assertEquals(Json.parse("{\"type\":\"PAYOUT\",\"name\":\"Payout\",\"critical\":true,\"category\":\"Payment\"}"), api.lastCall().get("body"));
+        ActionTypes.ActionType parsed = ActionTypes.ActionType.of(set);
+        assertEquals(List.of("PAYOUT", "Payout", "payment"), List.of(parsed.type(), parsed.name(), parsed.category()));
+        assertTrue(parsed.critical());
+
+        // Omitted (null, and the older overloads) sends nothing and keeps it.
+        tq.actionTypes().define("PAYOUT", "Payout", null, true, null, null);
+        assertFalse(api.lastCall().get("body").has("category"));
+        tq.actionTypes().define("PAYOUT", "Payout", true);
+        assertFalse(api.lastCall().get("body").has("category"));
+        assertEquals("payment", ActionTypes.ActionType.of(tq.actionTypes().define("PAYOUT", "Payout", null, true, null)).category());
+        ActionTypes.ActionType listed = ActionTypes.ActionType.listOf(tq.actionTypes().list()).stream()
+                .filter(x -> "PAYOUT".equals(x.type())).findFirst().orElseThrow();
+        assertEquals("payment", listed.category());
+
+        // An empty string clears it: sent as null.
+        JsonNode cleared = tq.actionTypes().define("PAYOUT", "Payout", null, true, null, "");
+        assertTrue(api.lastCall().get("body").get("category").isNull());
+        assertNull(ActionTypes.ActionType.of(cleared).category());
+
+        // An unknown value is the API's 400 with field category.
+        TouchqueApiException e = assertThrows(TouchqueApiException.class,
+                () -> tq.actionTypes().define("PAYOUT", "Payout", null, true, null, "gaming"));
+        assertEquals(List.of(400, "invalid_request", "category"), List.of(e.status(), e.code(), Json.str(e.body(), "field")));
+    }
+
+    @Test
+    void actionTypeParsesLeniently() {
+        ActionTypes.ActionType t = ActionTypes.ActionType.of(Json.parse(
+                "{\"id\":\"a1\",\"type\":\"EXPORT\",\"name\":\"Export\",\"description\":null,\"critical\":false,\"active\":true,"
+                        + "\"secondThought\":{\"questions\":[\"safe_account\"],\"locale\":\"en\"},\"category\":\"data_access\"}"));
+        assertEquals(List.of("a1", "EXPORT", "Export", "data_access"), List.of(t.id(), t.type(), t.name(), t.category()));
+        assertNull(t.description());
+        assertTrue(t.active());
+        assertEquals("safe_account", t.secondThought().get("questions").get(0).asText());
+        // An older server (no category) and a null one read as null.
+        assertNull(ActionTypes.ActionType.of(Json.parse("{\"type\":\"LOGIN\"}")).category());
+        assertNull(ActionTypes.ActionType.of(Json.parse("{\"type\":\"LOGIN\",\"category\":null,\"secondThought\":null}")).secondThought());
+        assertNull(ActionTypes.ActionType.of(null));
+        assertNull(ActionTypes.ActionType.of(Json.parse("[]")));
+        assertEquals(List.of(), ActionTypes.ActionType.listOf(Json.parse("{}")));
+    }
+
+    @Test
     void guardFullFlow() {
         api.link("guard@acme.com");
         api.opts(Map.of("numberMatch", true));

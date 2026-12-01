@@ -13,6 +13,7 @@ import com.touchque.TouchqueApprovalMismatchException;
 import com.touchque.TouchqueClient;
 import com.touchque.TouchqueConfigException;
 import com.touchque.TouchqueNetworkException;
+import com.touchque.TouchqueRiskUnavailableException;
 import com.touchque.crypto.Details;
 import com.touchque.internal.Json;
 import com.touchque.internal.SdkLog;
@@ -36,7 +37,9 @@ import java.util.function.Supplier;
  * a waiting poll repeats the request's {@code expiresAt};</li>
  * <li>while the first-time linking QR is up: 202 {@code {"touchque": {"state": "enroll", "expiresAt": ...}}} without
  * {@code enroll}, keep showing that QR; a new one comes with {@code enroll.qrCodeDataUrl} about 15 s before it expires;</li>
- * <li>refused: 403 / 408 / 423 / 429 {@code {"touchque": {"state": ...}}}.</li>
+ * <li>refused: 403 / 408 / 423 / 429 {@code {"touchque": {"state": ...}}};</li>
+ * <li>unavailable: 503 {@code {"touchque": {"state": "blocked", "reason": "unavailable"}}}, with {@code retryAfter} and
+ * {@code caseCode} when the risk check gave no verdict and the workspace refuses then ({@code risk_unavailable}).</li>
  * </ul>
  * {@link #response} turns a result that is not an approval into its HTTP answer.
  */
@@ -46,6 +49,13 @@ public final class Guard {
     public static final String CODE_HEADER = "X-Touchque-Code";
     public static final String CODE_TYPE_HEADER = "X-Touchque-Code-Type";
     public static final String BROWSER_HEADER = "X-Touchque-Browser";
+    /**
+     * The page's Device risk identification ({@code @touchque/web} sends it). Adapters that have the
+     * parsed body read its {@link #DEVICE_RISK_FIELD} first.
+     */
+    public static final String DEVICE_HEADER = "X-Touchque-Device";
+    /** The form or JSON field the Device risk tag fills with the page's identification. */
+    public static final String DEVICE_RISK_FIELD = "touchque_request_id";
     /** On every refused answer (status 400 or more): the step's state. */
     public static final String STATE_HEADER = "X-Touchque-State";
     /** On a refused answer whose step has a reason: that reason. */
@@ -97,6 +107,8 @@ public final class Guard {
         String browserProof;
         SilentSignIn silentSignIn;
         Map<String, Object> context;
+        String deviceRisk;
+        boolean passkeyCapable;
         Supplier<Optional<Result>> beforeStart;
 
         public Input(String user, String action) {
@@ -185,6 +197,30 @@ public final class Guard {
         }
 
         /**
+         * The page's Device risk identification, as it came: the tag's {@code touchque_request_id}
+         * field or the {@code X-Touchque-Device} header (see {@link Guard#deviceRiskInput}). A new
+         * attempt sends it as {@code deviceRiskRequestId} on the push and on the silent check
+         * (whenever it is not null, {@code ""} included: the page should have carried one and did
+         * not, measured only); polls start nothing and send nothing. The push after a silent check
+         * that asked names the check's {@code correlationId} as its {@code parentCorrelationId}.
+         */
+        public Input deviceRisk(String v) {
+            this.deviceRisk = v;
+            return this;
+        }
+
+        /**
+         * Your page can run the passkey step ({@code passkey_required}, e.g. {@code @touchque/web}
+         * with the relay mounted). Sent as {@code passkeyCapable}: when Touchque's risk check asks
+         * for a phishing-resistant approval and the user has a passkey, the step is the passkey
+         * instead of a push.
+         */
+        public Input passkeyCapable(boolean v) {
+            this.passkeyCapable = v;
+            return this;
+        }
+
+        /**
          * Called at most once, only for the token of a first-time QR ({@code enroll} with its expiry),
          * right before the guard starts something instead of answering "keep the QR": a silent check
          * or a push once the phone is linked, or a new QR once the old one expired, is about to, or is
@@ -196,13 +232,17 @@ public final class Guard {
             return this;
         }
 
-        /** Reads the guard headers (token, offline switch, code, code type, browser proof) with a header getter. */
+        /**
+         * Reads the guard headers (token, offline switch, code, code type, browser proof, Device risk
+         * identification as it came, {@code ""} included) with a header getter.
+         */
         public Input headers(java.util.function.Function<String, String> header) {
             this.token = header.apply(TOKEN_HEADER);
             this.offline = "1".equals(header.apply(OFFLINE_HEADER));
             this.code = header.apply(CODE_HEADER);
             this.codeType = header.apply(CODE_TYPE_HEADER);
             this.browserProof = header.apply(BROWSER_HEADER);
+            this.deviceRisk = header.apply(DEVICE_HEADER);
             return this;
         }
     }
@@ -281,8 +321,8 @@ public final class Guard {
 
     /**
      * The HTTP answer of a guard result that is not an approval, as {@link #response} builds it:
-     * the status, the headers ({@code Cache-Control: no-store}, {@code Retry-After} on 423 and 429,
-     * {@code X-Touchque-State} and {@code X-Touchque-Reason} on a refusal) and the JSON body (an
+     * the status, the headers ({@code Cache-Control: no-store}, {@code Retry-After} on 423, 429 and a 503
+     * {@code risk_unavailable}, {@code X-Touchque-State} and {@code X-Touchque-Reason} on a refusal) and the JSON body (an
      * object, or what an {@link ErrorBody} returned: a string, a number, a list, null). Send the
      * body as JSON.
      */
@@ -583,16 +623,26 @@ public final class Guard {
 
             // Anything else (no or foreign token, enrollment finished, new attempt): start.
             String proof = !empty(input.browserProof) && input.browserProof.length() <= MAX_BROWSER_PROOF ? input.browserProof : null;
+            // The silent check's correlationId: the push that follows is the same sign-in.
+            String parentCorrelationId = null;
             if (proof != null && input.silentSignIn != null) {
-                Approval silent = silentApproval(client, input, proof);
-                if (silent != null) return new Result(200, silent, null, null);
+                SilentAnswer silent = silentApproval(client, input, proof);
+                if (silent.approval() != null) return new Result(200, silent.approval(), null, null);
+                parentCorrelationId = silent.correlationId();
             }
             Step step = Steps.start(client, action, new StartOptions(user).details(details).referenceId(input.referenceId).ip(input.ip)
-                    .userAgent(input.userAgent).enroll(input.enroll).browserProof(proof).context(input.context));
+                    .userAgent(input.userAgent).enroll(input.enroll).browserProof(proof).context(input.context)
+                    .deviceRiskRequestId(input.deviceRisk).parentCorrelationId(parentCorrelationId).passkeyCapable(input.passkeyCapable));
             return issue(secret, input, details, step, null);
         } catch (TouchqueConfigException e) {
             client.http().log().error("[Touchque] guard misconfigured: " + SdkLog.describe(e));
             return misconfigured();
+        } catch (TouchqueRiskUnavailableException e) {
+            // The risk check gave no verdict and the workspace refuses then: nothing reached the phone.
+            // Same answer as an outage, plus when to try again and the case code.
+            Step step = Step.of("blocked").withReason("unavailable").withRetryAfter(e.retryAfter());
+            if (e.caseCode() != null) step = step.withCaseCode(e.caseCode());
+            return error(503, step, "unavailable", "Two-factor approval is temporarily unavailable.");
         } catch (TouchqueNetworkException | TouchqueApiException | TouchqueApprovalMismatchException e) {
             // A mismatch after the approval was consumed is answered like the other SDKs' guards, never thrown at the framework.
             // An outage (network, 5xx) is not the SDK's problem; anything else is worth a line, like the Node guard.
@@ -650,20 +700,53 @@ public final class Guard {
         return error(500, Step.of("blocked").withReason("misconfigured"), "misconfigured", "Two-factor approval is not configured correctly.");
     }
 
-    /** Asks Touchque whether this known browser may sign in without the phone. Fails closed: only an answer of exactly {@code prompt: false} approves. */
-    private static Approval silentApproval(TouchqueClient client, Input input, String proof) {
+    /** The silent check's answer: an approval, or (it asked) the check's correlationId for the push that follows. */
+    private record SilentAnswer(Approval approval, String correlationId) {
+    }
+
+    /**
+     * Asks Touchque whether this known browser may sign in without the phone. Fails closed: only an
+     * answer of exactly {@code prompt: false} approves; any error asks as usual. When it asks, it
+     * returns the check's correlationId, for the push that follows.
+     */
+    private static SilentAnswer silentApproval(TouchqueClient client, Input input, String proof) {
         try {
             Risk.CheckResult res = client.risk().check(new Risk.CheckOptions(input.user).type(input.action).clientIp(input.ip).userAgent(input.userAgent)
                     .browserProof(proof).context(input.context != null && !input.context.isEmpty() ? input.context : null)
-                    .maxAgeSeconds(input.silentSignIn.maxAgeSeconds()));
-            if (res.prompt()) return null;
+                    .maxAgeSeconds(input.silentSignIn.maxAgeSeconds()).deviceRiskRequestId(input.deviceRisk));
+            if (res.prompt()) return new SilentAnswer(null, res.correlationId());
             // Nothing was sent to the phone; reasons say why Touchque let this known browser in.
             List<RiskReason> reasons = res.reasons();
-            return new Approval("silent", input.user, input.action, new Assurance(false, "silent"), "SILENT", null, null, null, null, null, reasons);
+            return new SilentAnswer(new Approval("silent", input.user, input.action, new Assurance(false, "silent"), "SILENT", null, null, null, null, null, reasons), null);
         } catch (RuntimeException e) {
             client.http().log().warn("[Touchque] silent sign-in check failed, asking the phone: " + SdkLog.describe(e));
-            return null;
+            return new SilentAnswer(null, null);
         }
+    }
+
+    /**
+     * The page's Device risk identification an adapter forwards ({@link Input#deviceRisk}):
+     * <ul>
+     * <li>{@code own} (the adapter's deviceRisk option) set: what it returns for {@code request};</li>
+     * <li>otherwise the first non-empty of {@code field} (the parsed body's {@code touchque_request_id},
+     * when the adapter has one; null otherwise) and {@code header} ({@code X-Touchque-Device}, null
+     * when absent); one that came empty is sent as {@code ""}.</li>
+     * </ul>
+     * {@code required} (the route's pages always carry the tag): an identification that is absent
+     * is sent as {@code ""} ({@code device_identification_missing}, measured only). Null: nothing
+     * is sent.
+     */
+    public static <T> String deviceRiskInput(T request, java.util.function.Function<? super T, String> own, boolean required, JsonNode field, String header) {
+        String value;
+        if (own != null) {
+            value = own.apply(request);
+        } else {
+            String fromField = field != null && field.isTextual() ? field.textValue() : null;
+            if (!empty(fromField)) value = fromField;
+            else if (!empty(header)) value = header;
+            else value = fromField != null || header != null ? "" : null;
+        }
+        return value == null && required ? "" : value;
     }
 
     private static void putNullable(ObjectNode o, String key, String value) {
