@@ -11,6 +11,7 @@ import com.touchque.internal.Json;
 public class TouchqueApiException extends TouchqueException {
     private final int status;
     private final ObjectNode body;
+    private String requestId;
 
     public TouchqueApiException(int status, ObjectNode body) {
         this(status, body, null);
@@ -77,11 +78,26 @@ public class TouchqueApiException extends TouchqueException {
     }
 
     /**
-     * "Why?" case code of a refusal ({@code K7P-2QX}): show it to the user ("Tell your
-     * support team: K7P-2QX"); your team opens the decision by it in the dashboard.
+     * The code to show the user ("Tell support: OR-7K2P-9QXM"): a refusal's "Why?" case code
+     * ({@code K7P-2QX}), or a 5xx error's case code ({@code TQ-…}, {@code OR-…}); your team opens
+     * it in the dashboard. Null when the answer has none.
      */
     public String caseCode() {
         return Json.str(body, "caseCode");
+    }
+
+    /**
+     * The call's {@code X-Request-Id} (Touchque's answer header, else the body's, else the one
+     * sent): log it; your team can search it in the dashboard.
+     */
+    public String requestId() {
+        return requestId;
+    }
+
+    /** Internal: sets the call's {@code X-Request-Id}; returns this exception. */
+    public TouchqueApiException withRequestId(String requestId) {
+        this.requestId = requestId;
+        return this;
     }
 
     /** Where to send the person instead (help desk: {@code never_locked_out}). */

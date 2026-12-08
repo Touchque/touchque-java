@@ -20,15 +20,15 @@ Maven:
 <dependency>
   <groupId>com.touchque</groupId>
   <artifactId>touchque-spring-boot-starter</artifactId>   <!-- Spring Boot (brings touchque-java) -->
-  <version>6.1.0</version>
+  <version>6.2.0</version>
 </dependency>
 ```
 
 Gradle:
 
 ```kotlin
-implementation("com.touchque:touchque-spring-boot-starter:6.1.0")   // Spring Boot
-implementation("com.touchque:touchque-java:6.1.0")                  // anything else
+implementation("com.touchque:touchque-spring-boot-starter:6.2.0")   // Spring Boot
+implementation("com.touchque:touchque-java:6.2.0")                  // anything else
 ```
 
 ## Setup
@@ -955,6 +955,27 @@ relay without `getLoginUser`, a silent sign-in check that failed), pass a `Syste
 or `debug(true)` for System.Logger `touchque`. In Spring Boot, set `touchque.debug=true` and the
 level with `logging.level.touchque`. Lines carry an error's class, code and message, never a
 request or a user.
+
+### Case codes and request ids
+
+Every `TouchqueApiException` carries two ids, 5xx errors included:
+
+- `caseCode()`: the code to show your end user, e.g. "Something went wrong. Tell support: OR-7K2P-9QXM". A 5xx answer
+  carries an error case code (`TQ-…` or `OR-…`); a refusal carries its "Why?" code (`K7P-2QX`). It may be null.
+- `requestId()`: the call's `X-Request-Id`. Log it with your own error.
+
+Your team can search both in the Touchque dashboard (Reports → Errors). Every API request sends `X-Request-Id`:
+`new TouchqueOptions().requestId(() -> MDC.get("requestId"))` reuses your own id (1-64 of `A-Z a-z 0-9 . _ -`),
+otherwise the SDK sends `rq_` and 16 random characters. A `TouchqueNetworkException` carries the `requestId()` it sent.
+
+```java
+try {
+    tq.login().request(username);
+} catch (TouchqueApiException e) {
+    log.error("Touchque call failed requestId={} caseCode={}", e.requestId(), e.caseCode());
+    String message = e.caseCode() != null ? "Tell support: " + e.caseCode() : "Please try again.";
+}
+```
 
 ## Development
 

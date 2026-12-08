@@ -64,7 +64,7 @@ public final class TouchqueClient {
     /** @param options anything left null falls back to the environment */
     public TouchqueClient(TouchqueOptions options) {
         TouchqueOptions.Resolved r = options.resolve();
-        this.http = new TouchqueHttp(r.apiKey(), r.apiSecret(), r.baseUrl(), r.timeout(), r.httpClient(), r.log());
+        this.http = new TouchqueHttp(r.apiKey(), r.apiSecret(), r.baseUrl(), r.timeout(), r.httpClient(), r.log(), r.requestId());
         this.auth = new Auth(http);
         this.login = new Login(http);
         this.webauthn = new WebAuthn(http);
